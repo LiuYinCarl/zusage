@@ -45,7 +45,7 @@ pub fn capture_local(paths: &Paths, force: bool) -> Result<CaptureReport> {
     let discovered = tool::discover_all(paths);
     let aliases = tool::aliases_from_rc(paths);
     let before = serde_json::to_vec(&tools)?;
-    tool::merge_discovered(&mut tools, &discovered)?;
+    tool::merge_discovered(&mut tools, &discovered);
     tool::sync_aliases(&mut tools, &aliases);
     tool::resolve_alias_chains(&mut tools);
     tool::sort_by_name(&mut tools);

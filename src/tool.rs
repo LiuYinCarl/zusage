@@ -80,7 +80,7 @@ fn is_executable(path: &Path) -> bool {
 /// - New binaries are appended.
 /// - Tools that no longer resolve to an existing binary are kept (they may be
 ///   used from another machine) but their path is cleared.
-pub fn merge_discovered(registry: &mut ToolsFile, discovered: &[Discovered]) -> Result<()> {
+pub fn merge_discovered(registry: &mut ToolsFile, discovered: &[Discovered]) {
     let existing: HashSet<String> = registry.tools.iter().map(|t| t.name.clone()).collect();
     let mut new_entries: Vec<Tool> = Vec::new();
     for d in discovered {
@@ -113,7 +113,6 @@ pub fn merge_discovered(registry: &mut ToolsFile, discovered: &[Discovered]) -> 
             }
         }
     }
-    Ok(())
 }
 
 /// Build the matching indexes: real tool names and alias map.
@@ -155,8 +154,8 @@ pub fn resolve_name(registry: &ToolsFile, name: &str) -> String {
 }
 
 /// Find a tool by name (case-sensitive), used by `add`/`remove`/`stats`.
-pub fn find_tool<'a>(registry: &'a ToolsFile, _name: &str) -> Option<&'a Tool> {
-    registry.tools.iter().find(|t| t.name == _name)
+pub fn find_tool<'a>(registry: &'a ToolsFile, name: &str) -> Option<&'a Tool> {
+    registry.tools.iter().find(|t| t.name == name)
 }
 
 /// Remove a tool from the registry by name.
@@ -521,7 +520,7 @@ mod tests {
         make_bin(&p, "rg");
         make_bin(&p, "mine"); // manual tool exists on disk too
         let discovered = scan_bin_dir(&p, Source::Cargo);
-        merge_discovered(&mut reg, &discovered).unwrap();
+        merge_discovered(&mut reg, &discovered);
 
         let mine = find_tool(&reg, "mine").unwrap();
         assert_eq!(mine.source, Some(Source::Manual)); // source untouched
@@ -550,7 +549,7 @@ mod tests {
         });
         make_bin(&p, "rg");
         let discovered = scan_bin_dir(&p, Source::Brew);
-        merge_discovered(&mut reg, &discovered).unwrap();
+        merge_discovered(&mut reg, &discovered);
 
         assert_eq!(find_tool(&reg, "gone").unwrap().path, None); // cleared
         assert_eq!(find_tool(&reg, "gone").unwrap().source, Some(Source::Go)); // kept
