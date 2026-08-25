@@ -43,8 +43,11 @@ pub fn capture_local(paths: &Paths, force: bool) -> Result<CaptureReport> {
     // Discovery is part of every capture (TUI start, `r`, the agent, `scan`),
     // so newly installed tools show up without an explicit scan.
     let discovered = tool::discover_all(paths);
+    let aliases = tool::aliases_from_rc(paths);
     let before = serde_json::to_vec(&tools)?;
     tool::merge_discovered(&mut tools, &discovered)?;
+    tool::sync_aliases(&mut tools, &aliases);
+    tool::resolve_alias_chains(&mut tools);
     tool::sort_by_name(&mut tools);
     if serde_json::to_vec(&tools)? != before {
         tools.save(&paths.tools_file())?;
@@ -555,6 +558,32 @@ mod tests {
         capture_local(&paths, false).unwrap();
         let local = LocalState::load(&paths.state_file()).unwrap();
         assert_eq!(local.hook_installed_ts, Some(500));
+    }
+
+    #[test]
+    fn capture_local_auto_discovers_aliases() {
+        let (_t, paths) = temp_paths();
+        seed_tools(&paths, &["git"]);
+        // rc file with an alias for git, and a history using the alias
+        std::fs::write(paths.home.join(".zshrc"), "alias gs='git status'\n").unwrap();
+        std::fs::write(paths.home.join(".zsh_history"), ": 1:1;gs\n: 2:1;git log\n").unwrap();
+        let mut local = LocalState::new();
+        local.host_id = "h-test".into();
+        local.save(&paths.state_file()).unwrap();
+        let rep = capture_local(&paths, false).unwrap();
+        assert_eq!(rep.matched, 2); // gs -> git + git
+        let stats = StatsDb::load(&paths.stats_file()).unwrap();
+        assert_eq!(stats.tool_total(&[], "git"), 2);
+        // the alias entry is persisted in the registry (invisible as a row)
+        let reg = ToolsFile::load(&paths.tools_file()).unwrap();
+        let gs = reg.tools.iter().find(|t| t.name == "gs").unwrap();
+        assert_eq!(gs.alias_of.as_deref(), Some("git"));
+        assert_eq!(gs.source, None);
+        // removing the alias from the rc removes it from the registry
+        std::fs::write(paths.home.join(".zshrc"), "\n").unwrap();
+        capture_local(&paths, false).unwrap();
+        let reg2 = ToolsFile::load(&paths.tools_file()).unwrap();
+        assert!(reg2.tools.iter().all(|t| t.name != "gs"));
     }
 
     #[test]

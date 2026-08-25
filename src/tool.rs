@@ -199,6 +199,219 @@ pub fn sort_by_name(registry: &mut ToolsFile) {
     registry.tools.sort_by(|a, b| a.name.cmp(&b.name));
 }
 
+// ---------------------------------------------------------------------------
+// Alias discovery (from shell rc files)
+// ---------------------------------------------------------------------------
+
+/// Parse zsh/bash `alias` lines into (alias name, target tool).
+///
+/// Handles `alias gs='git status'`, `alias gs="git status"`, `alias gs=git\ status`
+/// and several definitions per line. zsh suffix/global aliases (`alias -s`,
+/// `alias -g`) are ignored; the target is reduced to its first command word.
+pub fn parse_sh_aliases(content: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in content.lines() {
+        let line = line.trim();
+        if !line.starts_with("alias ") {
+            continue;
+        }
+        let rest = line.strip_prefix("alias ").unwrap_or(line).trim();
+        if rest.is_empty() || rest.starts_with('-') {
+            continue; // `alias -s/ -g/ -L ...`
+        }
+        for (name, value) in split_sh_alias_pairs(rest) {
+            if let Some(target) = first_word(&value) {
+                out.push((name, target));
+            }
+        }
+    }
+    out
+}
+
+/// Split `name=value name2='value 2'` into (name, raw value) pairs, honoring
+/// single and double quotes inside values.
+fn split_sh_alias_pairs(rest: &str) -> Vec<(String, String)> {
+    let b = rest.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < b.len() {
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= b.len() {
+            break;
+        }
+        let name_start = i;
+        while i < b.len() && b[i] != b'=' && !b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= b.len() || b[i] != b'=' {
+            break; // malformed token, stop
+        }
+        let name = rest[name_start..i].to_string();
+        i += 1; // '='
+        let value_start = i;
+        if i < b.len() && (b[i] == b'\'' || b[i] == b'"') {
+            let quote = b[i];
+            i += 1;
+            while i < b.len() && b[i] != quote {
+                i += 1;
+            }
+            if i >= b.len() {
+                break;
+            }
+            i += 1; // closing quote
+        } else {
+            while i < b.len() && !b[i].is_ascii_whitespace() {
+                i += 1;
+            }
+        }
+        if !name.is_empty() {
+            out.push((name, rest[value_start..i].to_string()));
+        }
+    }
+    out
+}
+
+/// Parse fish `alias name "cmd args"` lines (fish also stores them as
+/// functions; only the direct `alias` form is recognized).
+pub fn parse_fish_aliases(content: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in content.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("alias ") else {
+            continue;
+        };
+        let mut it = rest.splitn(2, char::is_whitespace);
+        let (Some(name), Some(cmd)) = (it.next(), it.next()) else {
+            continue;
+        };
+        if let Some(target) = first_word(cmd) {
+            out.push((name.trim().to_string(), target));
+        }
+    }
+    out
+}
+
+/// Reduce an alias value to its first command word, unquoting and unescaping.
+fn first_word(value: &str) -> Option<String> {
+    let v = value.trim();
+    let v = v
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .unwrap_or(v);
+    let v = v
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(v);
+    v.split_whitespace()
+        .next()
+        .map(|w| w.trim_matches('\\').to_string())
+}
+
+/// Read alias definitions from the shell rc files (zsh / bash / fish).
+pub fn aliases_from_rc(paths: &crate::store::Paths) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for f in [".zshrc", ".zprofile", ".zshenv"] {
+        if let Ok(s) = std::fs::read_to_string(paths.home.join(f)) {
+            out.extend(parse_sh_aliases(&s));
+        }
+    }
+    for f in [".bashrc", ".bash_profile", ".profile"] {
+        if let Ok(s) = std::fs::read_to_string(paths.home.join(f)) {
+            out.extend(parse_sh_aliases(&s));
+        }
+    }
+    let fish = paths.home.join(".config/fish/config.fish");
+    if let Ok(s) = std::fs::read_to_string(fish) {
+        out.extend(parse_fish_aliases(&s));
+    }
+    out
+}
+
+/// Sync auto-discovered aliases into the registry.
+///
+/// - New aliases are added as `alias_of` entries (source `None`, so they never
+///   show up as rows and are distinguishable from manual `zusage add --alias-of`).
+/// - Alias targets are ensured to be tracked too (e.g. `alias gs='git status'`
+///   tracks `git` even when it is not in any bin directory), so direct calls
+///   and aliased calls both count.
+/// - Existing auto aliases get their target updated when the rc changes.
+/// - Manual aliases (source `Manual`) are never touched.
+/// - Auto aliases that vanished from the rc files are removed.
+pub fn sync_aliases(registry: &mut ToolsFile, parsed: &[(String, String)]) {
+    let mut live: HashSet<String> = HashSet::new();
+    for (name, target) in parsed {
+        // Self-referential aliases (`alias rg='rg --hidden'`) carry no new
+        // information and must not shadow the real tool name.
+        if name == target {
+            continue;
+        }
+        live.insert(name.clone());
+        match registry.tools.iter_mut().find(|t| t.name == *name) {
+            Some(t) => {
+                // Update auto aliases only; real tools and manual aliases are
+                // never converted or overwritten by rc discovery.
+                if t.alias_of.is_some()
+                    && t.source != Some(Source::Manual)
+                    && t.alias_of.as_deref() != Some(target)
+                {
+                    t.source = None;
+                    t.alias_of = Some(target.clone());
+                }
+            }
+            None => registry.tools.push(Tool {
+                name: name.clone(),
+                source: None,
+                path: None,
+                added_at: None,
+                alias_of: Some(target.clone()),
+            }),
+        }
+    }
+    registry.tools.retain(|t| {
+        t.alias_of.is_none() || t.source == Some(Source::Manual) || live.contains(&t.name)
+    });
+
+    // Ensure every alias target (chains resolved) is tracked, so direct
+    // invocations of the tool are counted alongside aliased ones.
+    let targets: Vec<String> = registry
+        .tools
+        .iter()
+        .filter_map(|t| t.alias_of.as_ref().map(|a| resolve_name(registry, a)))
+        .collect();
+    for t in targets {
+        if !registry.tools.iter().any(|x| x.name == t) {
+            registry.tools.push(Tool {
+                name: t,
+                source: None,
+                path: None,
+                added_at: None,
+                alias_of: None,
+            });
+        }
+    }
+}
+
+/// Resolve alias chains (alias → alias → tool) so every `alias_of` points at a
+/// real tool; alias cycles are broken by `resolve_name`'s depth guard.
+pub fn resolve_alias_chains(registry: &mut ToolsFile) {
+    let resolved: Vec<(String, String)> = registry
+        .tools
+        .iter()
+        .filter_map(|t| {
+            t.alias_of
+                .as_ref()
+                .map(|a| (t.name.clone(), resolve_name(registry, a)))
+        })
+        .collect();
+    for (name, target) in resolved {
+        if let Some(t) = registry.tools.iter_mut().find(|t| t.name == name) {
+            t.alias_of = Some(target);
+        }
+    }
+}
+
 /// Resolve the absolute path of a binary on PATH (used by `add` without --path).
 pub fn which(bin: &str) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
@@ -496,6 +709,234 @@ mod tests {
         assert!(counts.contains(&(Source::Brew, 2)));
         assert!(counts.contains(&(Source::Cargo, 1)));
         assert!(counts.contains(&(Source::Manual, 1)));
+    }
+
+    #[test]
+    fn parse_sh_aliases_variants() {
+        let content = r#"
+alias gs='git status'
+alias gco="git checkout"
+alias ll=ls\ -la
+alias gp='git push' gb='git branch'
+# alias commented='out'
+export FOO=1
+alias -s html='xdg-open'
+alias -g L='| less'
+"#;
+        let got = parse_sh_aliases(content);
+        let want = vec![
+            ("gs".to_string(), "git".to_string()),
+            ("gco".to_string(), "git".to_string()),
+            ("ll".to_string(), "ls".to_string()),
+            ("gp".to_string(), "git".to_string()),
+            ("gb".to_string(), "git".to_string()),
+        ];
+        assert_eq!(got, want);
+        // empty / no-alias inputs
+        assert_eq!(parse_sh_aliases(""), Vec::<(String, String)>::new());
+        assert_eq!(
+            parse_sh_aliases("export PATH=/x\n"),
+            Vec::<(String, String)>::new()
+        );
+        assert_eq!(parse_sh_aliases("alias\n"), Vec::<(String, String)>::new());
+    }
+
+    #[test]
+    fn parse_fish_aliases_variants() {
+        let content = "alias gs \"git status\"\nalias ll 'ls -l'\nalias gco git\\ checkout\nabbr ga 'git add'\nfunction other\n  true\nend\n";
+        let got = parse_fish_aliases(content);
+        let want = vec![
+            ("gs".to_string(), "git".to_string()),
+            ("ll".to_string(), "ls".to_string()),
+            ("gco".to_string(), "git".to_string()),
+        ];
+        assert_eq!(got, want);
+        assert_eq!(parse_fish_aliases(""), Vec::<(String, String)>::new());
+    }
+
+    #[test]
+    fn sync_aliases_add_update_remove_preserve() {
+        let mut reg = ToolsFile::new();
+        // real tool + manual alias must survive
+        reg.tools.push(Tool {
+            name: "git".into(),
+            source: Some(Source::Brew),
+            path: Some("/bin/git".into()),
+            added_at: None,
+            alias_of: None,
+        });
+        reg.tools.push(Tool {
+            name: "mm".into(),
+            source: Some(Source::Manual),
+            path: None,
+            added_at: None,
+            alias_of: Some("git".into()),
+        });
+
+        // first sync adds auto aliases
+        sync_aliases(&mut reg, &[("gs".to_string(), "git".to_string())]);
+        let gs = find_tool(&reg, "gs").unwrap();
+        assert_eq!(gs.alias_of.as_deref(), Some("git"));
+        assert_eq!(gs.source, None);
+        // real tool untouched
+        assert_eq!(find_tool(&reg, "git").unwrap().source, Some(Source::Brew));
+        // manual alias untouched
+        assert_eq!(
+            find_tool(&reg, "mm").unwrap().alias_of.as_deref(),
+            Some("git")
+        );
+        assert_eq!(find_tool(&reg, "mm").unwrap().source, Some(Source::Manual));
+
+        // target change updates the auto alias
+        sync_aliases(&mut reg, &[("gs".to_string(), "lazygit".to_string())]);
+        assert_eq!(
+            find_tool(&reg, "gs").unwrap().alias_of.as_deref(),
+            Some("lazygit")
+        );
+
+        // vanished aliases are removed (auto), manual kept
+        sync_aliases(&mut reg, &[]);
+        assert!(find_tool(&reg, "gs").is_none());
+        assert!(find_tool(&reg, "mm").is_some());
+        assert!(find_tool(&reg, "git").is_some());
+    }
+
+    #[test]
+    fn sync_aliases_never_shadows_real_tools() {
+        let mut reg = ToolsFile::new();
+        reg.tools.push(Tool {
+            name: "rg".into(),
+            source: Some(Source::Brew),
+            path: Some("/bin/rg".into()),
+            added_at: None,
+            alias_of: None,
+        });
+        // self-alias for a real tool must not convert it
+        sync_aliases(&mut reg, &[("rg".to_string(), "rg".to_string())]);
+        assert_eq!(find_tool(&reg, "rg").unwrap().alias_of, None);
+        assert_eq!(find_tool(&reg, "rg").unwrap().source, Some(Source::Brew));
+        // an alias name colliding with a real tool is ignored too
+        sync_aliases(&mut reg, &[("rg".to_string(), "ripgrep".to_string())]);
+        assert_eq!(find_tool(&reg, "rg").unwrap().alias_of, None);
+        // but a fresh alias name works
+        sync_aliases(&mut reg, &[("rgr".to_string(), "rg".to_string())]);
+        assert_eq!(
+            find_tool(&reg, "rgr").unwrap().alias_of.as_deref(),
+            Some("rg")
+        );
+    }
+
+    #[test]
+    fn sync_aliases_tracks_missing_targets() {
+        let mut reg = ToolsFile::new();
+        // git is NOT tracked yet — syncing the alias must add both the alias
+        // and the target so direct and aliased calls both count.
+        sync_aliases(&mut reg, &[("gs".to_string(), "git".to_string())]);
+        assert_eq!(
+            find_tool(&reg, "gs").unwrap().alias_of.as_deref(),
+            Some("git")
+        );
+        let git = find_tool(&reg, "git").unwrap();
+        assert_eq!(git.alias_of, None);
+        assert_eq!(git.source, None);
+        // already-tracked targets are not duplicated
+        let n_before = reg.tools.len();
+        sync_aliases(&mut reg, &[("gs".to_string(), "git".to_string())]);
+        assert_eq!(reg.tools.len(), n_before);
+        // chains resolve to the final tool
+        let mut reg2 = ToolsFile::new();
+        sync_aliases(
+            &mut reg2,
+            &[
+                ("g".to_string(), "gs".to_string()),
+                ("gs".to_string(), "git".to_string()),
+            ],
+        );
+        resolve_alias_chains(&mut reg2);
+        assert_eq!(
+            find_tool(&reg2, "g").unwrap().alias_of.as_deref(),
+            Some("git")
+        );
+        assert!(find_tool(&reg2, "git").is_some());
+    }
+
+    #[test]
+    fn resolve_alias_chains_and_cycles() {
+        let mut reg = ToolsFile::new();
+        reg.tools.push(Tool {
+            name: "git".into(),
+            source: Some(Source::Manual),
+            path: None,
+            added_at: None,
+            alias_of: None,
+        });
+        reg.tools.push(Tool {
+            name: "a".into(),
+            source: None,
+            path: None,
+            added_at: None,
+            alias_of: Some("b".into()),
+        });
+        reg.tools.push(Tool {
+            name: "b".into(),
+            source: None,
+            path: None,
+            added_at: None,
+            alias_of: Some("git".into()),
+        });
+        resolve_alias_chains(&mut reg);
+        assert_eq!(
+            find_tool(&reg, "a").unwrap().alias_of.as_deref(),
+            Some("git")
+        );
+        assert_eq!(
+            find_tool(&reg, "b").unwrap().alias_of.as_deref(),
+            Some("git")
+        );
+        // cycle a <-> b terminates with resolve_name's guard
+        let mut reg2 = ToolsFile::new();
+        reg2.tools.push(Tool {
+            name: "a".into(),
+            source: None,
+            path: None,
+            added_at: None,
+            alias_of: Some("b".into()),
+        });
+        reg2.tools.push(Tool {
+            name: "b".into(),
+            source: None,
+            path: None,
+            added_at: None,
+            alias_of: Some("a".into()),
+        });
+        resolve_alias_chains(&mut reg2);
+        // both end up pointing somewhere finite (a or b)
+        assert!(find_tool(&reg2, "a").unwrap().alias_of.is_some());
+        assert!(find_tool(&reg2, "b").unwrap().alias_of.is_some());
+    }
+
+    #[test]
+    fn aliases_from_rc_reads_all_shells() {
+        let t = temp();
+        let home = t.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join(".zshrc"), "alias gs='git status'\n").unwrap();
+        fs::write(home.join(".bashrc"), "alias ll='ls -l'\n").unwrap();
+        fs::create_dir_all(home.join(".config/fish")).unwrap();
+        fs::write(
+            home.join(".config/fish/config.fish"),
+            "alias gl 'git log'\n",
+        )
+        .unwrap();
+        let paths = crate::store::Paths::sandbox(t.path().join("data"), home);
+        let aliases = aliases_from_rc(&paths);
+        assert_eq!(aliases.len(), 3);
+        assert!(aliases.contains(&("gs".to_string(), "git".to_string())));
+        assert!(aliases.contains(&("ll".to_string(), "ls".to_string())));
+        assert!(aliases.contains(&("gl".to_string(), "git".to_string())));
+        // missing rc files -> empty
+        let paths2 = crate::store::Paths::sandbox(t.path().join("d2"), t.path().join("h2"));
+        assert!(aliases_from_rc(&paths2).is_empty());
     }
 
     #[test]

@@ -647,6 +647,38 @@ fn cli_hook_shell_detection_zsh_and_unknown() {
 }
 
 #[test]
+fn cli_aliases_auto_discovered_and_counted() {
+    let s = sandbox();
+    zusage(&s.home, &s.data)
+        .args(["add", "git", "--path", "/usr/bin/git"])
+        .assert()
+        .success();
+    write_rc(
+        &s.home,
+        "zsh",
+        "alias gs='git status'\nalias gco='git checkout'\n",
+    );
+    write_history(&s.home, "zsh", ": 1:1;gs\n: 2:1;gco\n: 3:1;git log\n");
+    zusage(&s.home, &s.data)
+        .arg("capture")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("3 matched"));
+    // alias usage counts toward the real tool
+    zusage(&s.home, &s.data)
+        .args(["stats", "git"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("3 uses"));
+    // aliases are stored but never listed as rows
+    zusage(&s.home, &s.data)
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("git").and(predicate::str::contains("gs").not()));
+}
+
+#[test]
 fn cli_list_sorts_and_hosts() {
     let s = sandbox();
     zusage(&s.home, &s.data)

@@ -24,7 +24,9 @@ aggregates across machines.
   `CaptureState`, `LocalState`) and persistence: atomic JSON writes, events
   jsonl log + compaction, config-dir detection with env overrides.
 - `src/tool.rs` — discovery (cargo/brew/go bin dirs), registry merge rules
-  (manual tools and aliases are never overwritten), alias resolution, `which`.
+  (manual tools and aliases are never overwritten), alias discovery from rc
+  files (`parse_sh_aliases`/`parse_fish_aliases`/`sync_aliases`/
+  `resolve_alias_chains`), `which`.
 - `src/history.rs` — pure parsers for zsh (EXTENDED_HISTORY + continuations),
   bash (HISTTIMEFORMAT), fish (YAML-ish), hook inbox; incremental-capture
   planning (`Plan::{Skip,Diff,Full}` from size/mtime cursors).

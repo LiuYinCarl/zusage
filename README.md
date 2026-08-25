@@ -6,6 +6,9 @@ and aggregate them **across machines**.
 
 - **Zero-config retroactive**: parses your existing zsh / bash / fish histories
   the first time you run it.
+- **Alias aware**: `alias` definitions in your rc files are read automatically,
+  so `gs` counts toward `git` (and the target tool is tracked even when it is
+  not in any bin directory); manual `zusage add name --alias-of target` overrides.
 - **Accurate going forward**: optional zero-fork shell hook logs every command,
   and an optional background agent (launchd / systemd / cron) pulls history
   diffs continuously, so data is never lost even if you never open the tool.
@@ -77,7 +80,7 @@ zusage scan                     discovery + capture, one-shot with a summary
 zusage capture [FILE] [--host X]  incremental capture; ingest a foreign history file
 zusage list [--sort uses|name|last|source] [--host X] [--source cargo|brew|go|manual]
 zusage stats <tool> [--days N] [--host X]
-zusage add <name> [--path P] [--alias-of T]
+zusage add <name> [--path P] [--alias-of T]    # manual tools & aliases
 zusage remove <name>
 zusage import <events.log|stats.json>    merge data from another machine (idempotent)
 zusage hook install|uninstall [--shell zsh|bash|fish]

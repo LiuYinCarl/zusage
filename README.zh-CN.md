@@ -3,6 +3,7 @@
 统计你机器上 CLI 工具的**使用频率与使用时间分布**——包括 cargo、Homebrew、Go 安装的二进制，以及你手动添加的任何工具——并且支持**跨机器汇总**。
 
 - **零配置回溯**：首次运行即可解析你现有的 zsh / bash / fish 历史。
+- **别名感知**：自动读取 rc 文件里的 `alias` 定义，`gs` 计入 `git`（目标工具即使不在任何 bin 目录也会自动跟踪）；手动 `zusage add 名字 --alias-of 目标` 可覆盖。
 - **实时精确**：可选装零 fork 的 shell 钩子逐条记录命令，可选装后台代理（launchd / systemd / cron）持续拉取历史增量，即使很久不打开工具数据也不丢。
 - **历史 diff 快照**：zusage 为每个历史文件维护读取游标，把新增（diff）事件永久保存到自己的存储里——shell 历史轮转截断不再影响统计。
 - **多机汇总**：每条事件都带 host 标识；把别的机器的 `events.log` 拷过来 `zusage import` 即合并，随处可按机器过滤。
@@ -61,7 +62,7 @@ zusage scan                       重扫工具 + 捕获新历史
 zusage capture [FILE] [--host X]  增量捕获；或导入外机历史文件
 zusage list [--sort uses|name|last|source] [--host X] [--source cargo|brew|go|manual]
 zusage stats <工具> [--days N] [--host X]
-zusage add <名称> [--path P] [--alias-of T]
+zusage add <名称> [--path P] [--alias-of T]    # 手动工具与别名
 zusage remove <名称>
 zusage import <events.log|stats.json>   合并他机数据（幂等）
 zusage hook install|uninstall [--shell zsh|bash|fish]
