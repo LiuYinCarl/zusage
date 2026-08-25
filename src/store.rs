@@ -54,9 +54,8 @@ impl Paths {
         }
     }
 
-    /// Test constructor: isolated dirs with discovery disabled, so unit tests
-    /// never see the real machine's binaries.
-    #[cfg(test)]
+    /// Isolated constructor: discovery sources disabled, so tests and
+    /// benchmarks never touch the real machine's binaries.
     pub fn sandbox(data_dir: PathBuf, home: PathBuf) -> Self {
         Self {
             data_dir,

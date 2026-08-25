@@ -10,8 +10,10 @@ aggregates across machines.
 - **Run**: `cargo run` (TUI), or `cargo run -- <subcommand>`
 - **Test**: `cargo test` — unit tests live in per-module `#[cfg(test)]` blocks;
   end-to-end CLI tests live in `tests/cli.rs` (assert_cmd against temp homes).
-- **Coverage**: `cargo llvm-cov --workspace --all-targets`; the CI gate is
+- **Coverage**: `cargo llvm-cov --workspace --lib --bins --tests`; the CI gate is
   `./scripts/check-coverage.sh` (threshold 95%, enforced by `.github/workflows/ci.yml`).
+- **Perf**: `tests/perf.rs` holds regression budgets (run with `cargo test`);
+  `cargo bench` runs precise criterion benchmarks in `benches/bench.rs`.
 - **Lint**: `cargo clippy --workspace --all-targets -- -D warnings`
 - **Format**: `cargo fmt` (checked in CI).
 

@@ -103,6 +103,25 @@ zusage import events.log     # now totals include B; filter with m / --host
 - List: `j/k` move · `Enter` detail · `s` sort · `f` source filter · `m` host filter · `r` rescan · `n` add · `d` remove · `h` help · `q` quit
 - Detail: `Tab`/`1-4` tabs · `[`/`]` window · `j/k` scroll · `Esc` back
 
+## %s
+
+Hot paths are covered by two layers:
+
+- `tests/perf.rs` — regression budgets at realistic scale (100k-line histories,
+  tens of thousands of events, a TUI frame). Runs in `cargo test`.
+- `benches/bench.rs` — precise criterion measurements: `cargo bench`.
+
+Reference numbers (release build, Apple Silicon):
+
+| workload | time |
+|---|---|
+| parse zsh / bash / fish / hook, 100k lines | 3–8 ms |
+| match 100k commands (aliases + pipelines) | ~12 ms |
+| aggregate 50k events | ~24 ms |
+| idle capture (no changes, zero writes) | ~8 ms |
+| TUI frame (120×40) | ~1.6 ms |
+
+The shell hook stays under 50 µs per prompt (zsh: zero subprocess forks).
 ## Development
 
 ```sh

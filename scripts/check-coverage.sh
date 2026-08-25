@@ -8,7 +8,7 @@ THRESHOLD="${COVERAGE_THRESHOLD:-95.0}"
 # --exclude excludes the (untestable) terminal glue? No: we measure everything
 # and hold the whole workspace to the threshold; TUI rendering is covered via
 # ratatui's TestBackend.
-summary="$(cargo llvm-cov --workspace --all-targets --summary-only 2>/dev/null | grep '^TOTAL')"
+summary="$(cargo llvm-cov --workspace --lib --bins --tests --summary-only 2>/dev/null | grep '^TOTAL')"
 
 # Example: TOTAL 10872 501 95.39% ... (columns vary; grab the % before the /)
 percent="$(echo "$summary" | awk '{for (i=1;i<=NF;i++) if ($i ~ /^[0-9]+\.[0-9]+%$/) print $i}' | head -1 | tr -d '%')"

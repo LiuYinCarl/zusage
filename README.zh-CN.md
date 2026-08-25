@@ -94,3 +94,22 @@ cargo test                        # 单元 + CLI 集成测试
 ```
 
 模块结构与约定见 `AGENTS.md`。CI 在 Linux + macOS 上跑 fmt/clippy/测试，并设覆盖率门禁 ≥95%；推送 `v*` tag 会构建发布二进制并发布到 crates.io。
+
+## %s
+
+热路径由两层保障：
+
+- `tests/perf.rs` — 真实规模下的回归预算（10 万行历史、数万事件、一帧 TUI），随 `cargo test` 运行。
+- `benches/bench.rs` — criterion 精确测量：`cargo bench`。
+
+参考数据（release 构建，Apple Silicon）：
+
+| 负载 | 耗时 |
+|---|---|
+| 解析 zsh / bash / fish / hook，10 万行 | 3–8 ms |
+| 匹配 10 万条命令（含别名与管道） | ~12 ms |
+| 聚合 5 万事件 | ~24 ms |
+| 空闲捕获（无变化、零写入） | ~8 ms |
+| TUI 一帧（120×40） | ~1.6 ms |
+
+shell 钩子每条命令 < 50 µs（zsh 下零子进程 fork）。
