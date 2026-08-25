@@ -591,7 +591,17 @@ fn cli_scan_discovers_go_bin() {
 #[test]
 fn cli_error_paths() {
     let s = sandbox();
-    // invalid source filter
+    // empty registry: list explains how to get started instead of failing
+    zusage(&s.home, &s.data)
+        .args(["list", "--source", "bogus"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("no tools tracked yet"));
+    // invalid source filter on a non-empty registry fails
+    zusage(&s.home, &s.data)
+        .args(["add", "git", "--path", "/usr/bin/git"])
+        .assert()
+        .success();
     zusage(&s.home, &s.data)
         .args(["list", "--source", "bogus"])
         .assert()

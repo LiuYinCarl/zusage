@@ -22,6 +22,12 @@ use serde::{Deserialize, Serialize};
 pub struct Paths {
     pub data_dir: PathBuf,
     pub home: PathBuf,
+    /// Resolved discovery directories (None = source absent). Resolution
+    /// happens once in `detect`, so tests can build an isolated `sandbox`
+    /// without touching the real machine or global env.
+    cargo_bin_dir: Option<PathBuf>,
+    brew_bin_dir: Option<PathBuf>,
+    go_bin_dir: Option<PathBuf>,
 }
 
 impl Default for Paths {
@@ -39,7 +45,26 @@ impl Paths {
             Some(d) => PathBuf::from(d),
             None => default_data_dir(&home),
         };
-        Self { data_dir, home }
+        Self {
+            data_dir,
+            home: home.clone(),
+            cargo_bin_dir: resolve_cargo_bin(&home),
+            brew_bin_dir: resolve_brew_bin(),
+            go_bin_dir: resolve_go_bin(&home),
+        }
+    }
+
+    /// Test constructor: isolated dirs with discovery disabled, so unit tests
+    /// never see the real machine's binaries.
+    #[cfg(test)]
+    pub fn sandbox(data_dir: PathBuf, home: PathBuf) -> Self {
+        Self {
+            data_dir,
+            home,
+            cargo_bin_dir: None,
+            brew_bin_dir: None,
+            go_bin_dir: None,
+        }
     }
 
     // -- files --------------------------------------------------------------
@@ -76,56 +101,18 @@ impl Paths {
         }
     }
 
-    // -- discovery overrides (mainly for tests) ------------------------------
+    // -- discovery dirs (resolved in `detect`, overridable via env) ----------
 
     pub fn cargo_bin(&self) -> Option<PathBuf> {
-        env_path("ZUSAGE_CARGO_BIN").or_else(|| {
-            std::env::var_os("CARGO_HOME")
-                .map(PathBuf::from)
-                .or_else(|| Some(self.home.join(".cargo")))
-                .map(|p| p.join("bin"))
-        })
+        self.cargo_bin_dir.clone()
     }
 
     pub fn brew_bin(&self) -> Option<PathBuf> {
-        env_path("ZUSAGE_BREW_BIN").or_else(|| {
-            if let Ok(prefix) = std::process::Command::new("brew").arg("--prefix").output() {
-                if prefix.status.success() {
-                    let p = String::from_utf8_lossy(&prefix.stdout);
-                    let p = p.trim();
-                    if !p.is_empty() {
-                        return Some(PathBuf::from(p).join("bin"));
-                    }
-                }
-            }
-            // Common fallbacks when `brew` is not on PATH.
-            ["/opt/homebrew/bin", "/usr/local/bin"]
-                .iter()
-                .map(PathBuf::from)
-                .find(|p| p.exists())
-        })
+        self.brew_bin_dir.clone()
     }
 
     pub fn go_bin(&self) -> Option<PathBuf> {
-        env_path("ZUSAGE_GO_BIN").or_else(|| {
-            if let Ok(out) = std::process::Command::new("go")
-                .arg("env")
-                .arg("GOPATH")
-                .output()
-            {
-                if out.status.success() {
-                    let g = String::from_utf8_lossy(&out.stdout);
-                    let g = g.trim();
-                    if !g.is_empty() {
-                        return Some(PathBuf::from(g).join("bin"));
-                    }
-                }
-            }
-            let gopath = std::env::var_os("GOPATH").map(PathBuf::from);
-            gopath
-                .or_else(|| Some(self.home.join("go")))
-                .map(|p| p.join("bin"))
-        })
+        self.go_bin_dir.clone()
     }
 
     /// History files for the local shells, if they exist.
@@ -167,6 +154,61 @@ fn env_path(key: &str) -> Option<PathBuf> {
     std::env::var_os(key)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
+}
+
+/// Resolve the cargo bin dir: `ZUSAGE_CARGO_BIN`, `CARGO_HOME`, else `~/.cargo`.
+fn resolve_cargo_bin(home: &Path) -> Option<PathBuf> {
+    env_path("ZUSAGE_CARGO_BIN").or_else(|| {
+        std::env::var_os("CARGO_HOME")
+            .map(PathBuf::from)
+            .or_else(|| Some(home.join(".cargo")))
+            .map(|p| p.join("bin"))
+    })
+}
+
+/// Resolve the brew bin dir: `ZUSAGE_BREW_BIN`, `brew --prefix`, else the
+/// common macOS prefixes when they exist.
+fn resolve_brew_bin() -> Option<PathBuf> {
+    env_path("ZUSAGE_BREW_BIN").or_else(|| {
+        if let Ok(prefix) = std::process::Command::new("brew").arg("--prefix").output() {
+            if prefix.status.success() {
+                let p = String::from_utf8_lossy(&prefix.stdout);
+                let p = p.trim();
+                if !p.is_empty() {
+                    return Some(PathBuf::from(p).join("bin"));
+                }
+            }
+        }
+        // Common fallbacks when `brew` is not on PATH.
+        ["/opt/homebrew/bin", "/usr/local/bin"]
+            .iter()
+            .map(PathBuf::from)
+            .find(|p| p.exists())
+    })
+}
+
+/// Resolve the go bin dir: `ZUSAGE_GO_BIN`, `go env GOPATH`, `GOPATH`, else
+/// `~/go`.
+fn resolve_go_bin(home: &Path) -> Option<PathBuf> {
+    env_path("ZUSAGE_GO_BIN").or_else(|| {
+        if let Ok(out) = std::process::Command::new("go")
+            .arg("env")
+            .arg("GOPATH")
+            .output()
+        {
+            if out.status.success() {
+                let g = String::from_utf8_lossy(&out.stdout);
+                let g = g.trim();
+                if !g.is_empty() {
+                    return Some(PathBuf::from(g).join("bin"));
+                }
+            }
+        }
+        let gopath = std::env::var_os("GOPATH").map(PathBuf::from);
+        gopath
+            .or_else(|| Some(home.join("go")))
+            .map(|p| p.join("bin"))
+    })
 }
 
 /// Default per-platform data directory (mirrors basilk's dirs convention).
@@ -649,7 +691,7 @@ mod tests {
 
     #[test]
     fn paths_detect_respects_env_overrides() {
-        let _g = crate::testutil::ENV_LOCK.lock().unwrap();
+        let _g = crate::testutil::env_lock();
         let t = tempfile::TempDir::new().unwrap();
         let old_data = std::env::var_os("ZUSAGE_DATA_DIR");
         std::env::set_var("ZUSAGE_DATA_DIR", t.path().join("custom"));
@@ -668,12 +710,9 @@ mod tests {
 
     #[test]
     fn usage_log_env_override() {
-        let _g = crate::testutil::ENV_LOCK.lock().unwrap();
+        let _g = crate::testutil::env_lock();
         let t = tempfile::TempDir::new().unwrap();
-        let paths = Paths {
-            data_dir: t.path().join("d"),
-            home: t.path().join("h"),
-        };
+        let paths = Paths::sandbox(t.path().join("d"), t.path().join("h"));
         let old = std::env::var_os("ZUSAGE_LOG");
         std::env::set_var("ZUSAGE_LOG", t.path().join("custom-usage.log"));
         assert_eq!(paths.usage_log(), t.path().join("custom-usage.log"));
@@ -689,7 +728,7 @@ mod tests {
 
     #[test]
     fn brew_bin_with_fake_brew_on_path() {
-        let _g = crate::testutil::ENV_LOCK.lock().unwrap();
+        let _g = crate::testutil::env_lock();
         let t = tempfile::TempDir::new().unwrap();
         let bin = t.path().join("bin");
         fs::create_dir_all(&bin).unwrap();
@@ -700,10 +739,6 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&brew, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let paths = Paths {
-            data_dir: t.path().join("d"),
-            home: t.path().join("h"),
-        };
         let old_path = std::env::var_os("PATH");
         let old_path_str = old_path
             .clone()
@@ -713,7 +748,9 @@ mod tests {
         let old_bb = std::env::var_os("ZUSAGE_BREW_BIN");
         std::env::remove_var("ZUSAGE_BREW_BIN");
         std::env::set_var("PATH", format!("{}:{}", bin.display(), old_path_str));
-        assert_eq!(paths.brew_bin().unwrap(), PathBuf::from("/fake/prefix/bin"));
+        // Paths::detect resolves the brew prefix from PATH at construction.
+        let p = Paths::detect();
+        assert_eq!(p.brew_bin().unwrap(), PathBuf::from("/fake/prefix/bin"));
         if let Some(p) = old_path {
             std::env::set_var("PATH", p);
         } else {
@@ -947,10 +984,7 @@ mod tests {
     #[test]
     fn ensure_dirs_creates_all() {
         let t = temp();
-        let paths = Paths {
-            data_dir: t.path().join("data"),
-            home: t.path().join("home"),
-        };
+        let paths = Paths::sandbox(t.path().join("data"), t.path().join("home"));
         paths.ensure_dirs().unwrap();
         assert!(paths.data_dir.exists());
         assert!(paths.local_dir().exists());
@@ -964,10 +998,7 @@ mod tests {
         fs::create_dir_all(home.join(".local/share/fish")).unwrap();
         fs::write(home.join(".zsh_history"), "x").unwrap();
         fs::write(home.join(".local/share/fish/fish_history"), "y").unwrap();
-        let paths = Paths {
-            data_dir: t.path().join("data"),
-            home,
-        };
+        let paths = Paths::sandbox(t.path().join("data"), home);
         let files = paths.history_files();
         let kinds: Vec<&str> = files.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(kinds, vec!["zsh", "fish"]);
@@ -975,38 +1006,53 @@ mod tests {
 
     #[test]
     fn discovery_override_env() {
-        let _g = crate::testutil::ENV_LOCK.lock().unwrap();
+        let _g = crate::testutil::env_lock();
         let t = temp();
-        let home = t.path().join("home");
-        let paths = Paths {
-            data_dir: t.path().join("data"),
-            home: home.clone(),
-        };
+        let old_cargo = std::env::var_os("ZUSAGE_CARGO_BIN");
+        let old_brew = std::env::var_os("ZUSAGE_BREW_BIN");
+        let old_go = std::env::var_os("ZUSAGE_GO_BIN");
         std::env::set_var("ZUSAGE_CARGO_BIN", t.path().join("cb").to_str().unwrap());
         std::env::set_var("ZUSAGE_BREW_BIN", t.path().join("bb").to_str().unwrap());
         std::env::set_var("ZUSAGE_GO_BIN", t.path().join("gb").to_str().unwrap());
-        assert_eq!(paths.cargo_bin().unwrap(), t.path().join("cb"));
-        assert_eq!(paths.brew_bin().unwrap(), t.path().join("bb"));
-        assert_eq!(paths.go_bin().unwrap(), t.path().join("gb"));
-        std::env::remove_var("ZUSAGE_CARGO_BIN");
-        std::env::remove_var("ZUSAGE_BREW_BIN");
-        std::env::remove_var("ZUSAGE_GO_BIN");
-        // fallback: cargo under home (CARGO_HOME may be set by the test runner)
-        fs::create_dir_all(home.join(".cargo/bin")).unwrap();
+        let p = Paths::detect();
+        assert_eq!(p.cargo_bin().unwrap(), t.path().join("cb"));
+        assert_eq!(p.brew_bin().unwrap(), t.path().join("bb"));
+        assert_eq!(p.go_bin().unwrap(), t.path().join("gb"));
+        // fallbacks: cargo under the real home (CARGO_HOME may be set by the
+        // test runner and `go env GOPATH` needs `go` on PATH)
+        let real_home = dirs::home_dir().unwrap();
         let old_cargo_home = std::env::var_os("CARGO_HOME");
+        std::env::remove_var("ZUSAGE_CARGO_BIN");
         std::env::remove_var("CARGO_HOME");
-        assert_eq!(paths.cargo_bin().unwrap(), home.join(".cargo/bin"));
-        if let Some(c) = old_cargo_home {
-            std::env::set_var("CARGO_HOME", c);
-        }
+        let p2 = Paths::detect();
+        assert_eq!(p2.cargo_bin().unwrap(), real_home.join(".cargo/bin"));
         // go fallback: honor GOPATH (used by `go env` as well)
         let old_gopath = std::env::var_os("GOPATH");
-        std::env::set_var("GOPATH", home.join("gopath"));
-        assert_eq!(paths.go_bin().unwrap(), home.join("gopath/bin"));
+        let gopath_dir = t.path().join("gopath");
+        std::env::remove_var("ZUSAGE_GO_BIN");
+        std::env::set_var("GOPATH", &gopath_dir);
+        let p3 = Paths::detect();
+        assert_eq!(p3.go_bin().unwrap(), gopath_dir.join("bin"));
+        // restore everything
+        if let Some(c) = old_cargo_home {
+            std::env::set_var("CARGO_HOME", c);
+        } else {
+            std::env::remove_var("CARGO_HOME");
+        }
         if let Some(g) = old_gopath {
             std::env::set_var("GOPATH", g);
         } else {
             std::env::remove_var("GOPATH");
+        }
+        for (k, v) in [
+            ("ZUSAGE_CARGO_BIN", old_cargo),
+            ("ZUSAGE_BREW_BIN", old_brew),
+            ("ZUSAGE_GO_BIN", old_go),
+        ] {
+            match v {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
         }
     }
 }

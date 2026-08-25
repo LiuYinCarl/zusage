@@ -29,8 +29,8 @@ cargo install --path .
 ## Quick start
 
 ```sh
-zusage scan      # discover tools (cargo/brew/go) + capture history, once
-zusage           # TUI: table of tools + per-tool charts
+zusage           # TUI: tools are discovered automatically + per-tool charts
+zusage scan      # same discovery + capture, as a one-shot with a summary
 zusage doctor    # check your history configuration
 ```
 
@@ -73,7 +73,7 @@ Linux:   ~/.local/share/zusage/
 
 ```
 zusage                          TUI (table + charts)
-zusage scan                     rescan tools + capture new history
+zusage scan                     discovery + capture, one-shot with a summary
 zusage capture [FILE] [--host X]  incremental capture; ingest a foreign history file
 zusage list [--sort uses|name|last|source] [--host X] [--source cargo|brew|go|manual]
 zusage stats <tool> [--days N] [--host X]

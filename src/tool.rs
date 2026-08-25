@@ -18,6 +18,22 @@ pub struct Discovered {
     pub path: PathBuf,
 }
 
+/// Discover binaries from the cargo / brew / go bin directories.
+/// Paths come from `Paths` (env overrides win); missing dirs are skipped.
+pub fn discover_all(paths: &crate::store::Paths) -> Vec<Discovered> {
+    let mut out = Vec::new();
+    if let Some(dir) = paths.cargo_bin() {
+        out.extend(scan_bin_dir(&dir, Source::Cargo));
+    }
+    if let Some(dir) = paths.brew_bin() {
+        out.extend(scan_bin_dir(&dir, Source::Brew));
+    }
+    if let Some(dir) = paths.go_bin() {
+        out.extend(scan_bin_dir(&dir, Source::Go));
+    }
+    out
+}
+
 /// Scan a bin directory for executables, returning (name, path) pairs.
 /// Non-executable files and dotfiles are ignored.
 pub fn scan_bin_dir(dir: &Path, source: Source) -> Vec<Discovered> {
@@ -437,7 +453,7 @@ mod tests {
 
     #[test]
     fn which_finds_on_path() {
-        let _g = crate::testutil::ENV_LOCK.lock().unwrap();
+        let _g = crate::testutil::env_lock();
         let t = temp();
         let dir = t.path().join("pbin");
         fs::create_dir_all(&dir).unwrap();

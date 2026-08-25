@@ -139,18 +139,10 @@ fn event_loop<B: ratatui::backend::Backend>(
 // ---------------------------------------------------------------------------
 
 fn cmd_scan(paths: &Paths) -> Result<()> {
-    // Discover + merge tools, then capture.
-    let mut registry = ToolsFile::load(&paths.tools_file())?;
-    let discovered = discover_all(paths);
-    let mut all: Vec<crate::tool::Discovered> = Vec::new();
-    for (_source, list) in discovered {
-        all.extend(list);
-    }
-    crate::tool::merge_discovered(&mut registry, &all)?;
-    crate::tool::sort_by_name(&mut registry);
-    registry.save(&paths.tools_file())?;
-
+    // Discovery now happens inside capture_local (TUI, agent and scan all
+    // share it), so `scan` is a capture run plus a summary.
     let rep = capture::capture_local(paths, false)?;
+    let registry = ToolsFile::load(&paths.tools_file())?;
     println!("tools: {}", registry.tools.len());
     for (source, n) in crate::tool::count_by_source(&registry) {
         println!("  {}: {}", source.label(), n);
@@ -164,23 +156,14 @@ fn cmd_scan(paths: &Paths) -> Result<()> {
     Ok(())
 }
 
-/// Discover binaries from cargo/brew/go directories (plus env overrides).
-fn discover_all(paths: &Paths) -> Vec<(Source, Vec<tool::Discovered>)> {
-    let mut out = Vec::new();
-    if let Some(dir) = paths.cargo_bin() {
-        out.push((Source::Cargo, tool::scan_bin_dir(&dir, Source::Cargo)));
-    }
-    if let Some(dir) = paths.brew_bin() {
-        out.push((Source::Brew, tool::scan_bin_dir(&dir, Source::Brew)));
-    }
-    if let Some(dir) = paths.go_bin() {
-        out.push((Source::Go, tool::scan_bin_dir(&dir, Source::Go)));
-    }
-    out
-}
-
 fn cmd_list(paths: &Paths, sort: &str, host: Option<&str>, source: Option<&str>) -> Result<()> {
     let registry = ToolsFile::load(&paths.tools_file())?;
+    if registry.tools.is_empty() {
+        eprintln!(
+            "no tools tracked yet — run `zusage scan` (or just `zusage`) to discover cargo/brew/go binaries"
+        );
+        return Ok(());
+    }
     let stats = StatsDb::load(&paths.stats_file())?;
     let host_ids = resolve_hosts(&stats, host);
     let source_filter = match source {
@@ -617,7 +600,12 @@ fn detect_history_kind(path: &Path) -> String {
 /// basilk's ENV_LOCK).
 #[cfg(test)]
 pub(crate) mod testutil {
-    use std::sync::Mutex;
+    use std::sync::{Mutex, MutexGuard};
 
     pub static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Lock for the whole test; survives poisoning from a failed peer test.
+    pub fn env_lock() -> MutexGuard<'static, ()> {
+        ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }

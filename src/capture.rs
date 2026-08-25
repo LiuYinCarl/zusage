@@ -38,8 +38,17 @@ pub struct CaptureReport {
 pub fn capture_local(paths: &Paths, force: bool) -> Result<CaptureReport> {
     paths.ensure_dirs()?;
 
-    // --- load state ---------------------------------------------------------
-    let tools = ToolsFile::load(&paths.tools_file())?;
+    // --- load state + discover tools ----------------------------------------
+    let mut tools = ToolsFile::load(&paths.tools_file())?;
+    // Discovery is part of every capture (TUI start, `r`, the agent, `scan`),
+    // so newly installed tools show up without an explicit scan.
+    let discovered = tool::discover_all(paths);
+    let before = serde_json::to_vec(&tools)?;
+    tool::merge_discovered(&mut tools, &discovered)?;
+    tool::sort_by_name(&mut tools);
+    if serde_json::to_vec(&tools)? != before {
+        tools.save(&paths.tools_file())?;
+    }
     let mut stats = StatsDb::load(&paths.stats_file())?;
     let mut cursors = CaptureState::load(&paths.history_state_file())?;
     let mut local = LocalState::load(&paths.state_file())?;
@@ -394,10 +403,7 @@ mod tests {
 
     fn temp_paths() -> (tempfile::TempDir, Paths) {
         let t = tempfile::TempDir::new().unwrap();
-        let paths = Paths {
-            data_dir: t.path().join("data"),
-            home: t.path().join("home"),
-        };
+        let paths = Paths::sandbox(t.path().join("data"), t.path().join("home"));
         paths.ensure_dirs().unwrap();
         (t, paths)
     }
@@ -649,7 +655,7 @@ mod tests {
 
     #[test]
     fn detect_host_id_override_and_fallback() {
-        let _g = crate::testutil::ENV_LOCK.lock().unwrap();
+        let _g = crate::testutil::env_lock();
         std::env::set_var("ZUSAGE_HOST_ID", "custom-id");
         assert_eq!(detect_host_id(), "custom-id");
         std::env::remove_var("ZUSAGE_HOST_ID");
@@ -659,7 +665,7 @@ mod tests {
 
     #[test]
     fn hostname_override() {
-        let _g = crate::testutil::ENV_LOCK.lock().unwrap();
+        let _g = crate::testutil::env_lock();
         std::env::set_var("ZUSAGE_HOSTNAME", "work");
         assert_eq!(hostname(), "work");
         std::env::remove_var("ZUSAGE_HOSTNAME");

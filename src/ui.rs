@@ -978,10 +978,7 @@ mod tests {
 
     fn setup() -> (tempfile::TempDir, Paths) {
         let t = tempfile::TempDir::new().unwrap();
-        let paths = Paths {
-            data_dir: t.path().join("data"),
-            home: t.path().join("home"),
-        };
+        let paths = Paths::sandbox(t.path().join("data"), t.path().join("home"));
         paths.ensure_dirs().unwrap();
         let mut reg = ToolsFile::new();
         for (i, n) in ["rg", "git", "ls"].iter().enumerate() {
@@ -1303,10 +1300,7 @@ mod tests {
     #[test]
     fn cycle_host_filter_with_no_hosts() {
         let t = tempfile::TempDir::new().unwrap();
-        let paths = Paths {
-            data_dir: t.path().join("data"),
-            home: t.path().join("home"),
-        };
+        let paths = Paths::sandbox(t.path().join("data"), t.path().join("home"));
         paths.ensure_dirs().unwrap();
         let mut a = App::new(paths, false).unwrap();
         assert!(a.hosts.is_empty());
@@ -1375,10 +1369,7 @@ mod tests {
     #[test]
     fn render_empty_states() {
         let t = tempfile::TempDir::new().unwrap();
-        let paths = Paths {
-            data_dir: t.path().join("data"),
-            home: t.path().join("home"),
-        };
+        let paths = Paths::sandbox(t.path().join("data"), t.path().join("home"));
         paths.ensure_dirs().unwrap();
         let mut a = App::new(paths, false).unwrap();
         let out = render(&mut a, 60, 20);
@@ -1455,10 +1446,7 @@ mod tests {
     #[test]
     fn move_selection_noop_on_empty() {
         let t = tempfile::TempDir::new().unwrap();
-        let paths = Paths {
-            data_dir: t.path().join("data"),
-            home: t.path().join("home"),
-        };
+        let paths = Paths::sandbox(t.path().join("data"), t.path().join("home"));
         paths.ensure_dirs().unwrap();
         let mut a = App::new(paths, false).unwrap();
         a.move_selection(1);
