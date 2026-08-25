@@ -209,8 +209,9 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Read a JSON document, returning `Ok(None)` when the file does not exist and
-/// tolerating corrupt files (backed up) so a crash never bricks the tool.
+/// Read a JSON document, returning `Ok(None)` when the file does not exist.
+/// Corrupt files are backed up and reported, and the caller falls back to
+/// defaults, so a single bad file never bricks the tool.
 pub fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>> {
     if !path.exists() {
         return Ok(None);
@@ -221,11 +222,12 @@ pub fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>>
         Err(e) => {
             let backup = path.with_extension(format!("corrupt.{}", std::process::id()));
             let _ = fs::rename(path, &backup);
-            anyhow::bail!(
-                "corrupt JSON at {}: {e} (backed up to {})",
+            eprintln!(
+                "zusage: corrupt {}: {e} — backed up to {} and reset to defaults",
                 path.display(),
                 backup.display()
             );
+            Ok(None)
         }
     }
 }
@@ -249,6 +251,9 @@ pub enum Source {
 }
 
 impl Source {
+    /// All known sources, in filter-cycle order (extend here for new ones).
+    pub const ALL: [Source; 4] = [Source::Cargo, Source::Brew, Source::Go, Source::Manual];
+
     pub fn label(self) -> &'static str {
         match self {
             Source::Cargo => "cargo",
@@ -644,6 +649,7 @@ mod tests {
 
     #[test]
     fn paths_detect_respects_env_overrides() {
+        let _g = crate::testutil::ENV_LOCK.lock().unwrap();
         let t = tempfile::TempDir::new().unwrap();
         let old_data = std::env::var_os("ZUSAGE_DATA_DIR");
         std::env::set_var("ZUSAGE_DATA_DIR", t.path().join("custom"));
@@ -662,6 +668,7 @@ mod tests {
 
     #[test]
     fn usage_log_env_override() {
+        let _g = crate::testutil::ENV_LOCK.lock().unwrap();
         let t = tempfile::TempDir::new().unwrap();
         let paths = Paths {
             data_dir: t.path().join("d"),
@@ -682,6 +689,7 @@ mod tests {
 
     #[test]
     fn brew_bin_with_fake_brew_on_path() {
+        let _g = crate::testutil::ENV_LOCK.lock().unwrap();
         let t = tempfile::TempDir::new().unwrap();
         let bin = t.path().join("bin");
         fs::create_dir_all(&bin).unwrap();
@@ -731,9 +739,8 @@ mod tests {
         assert!(read_json::<StatsDb>(&p).unwrap().is_none());
         let p2 = t.path().join("bad.json");
         fs::write(&p2, b"not json").unwrap();
-        let err = read_json::<StatsDb>(&p2).unwrap_err().to_string();
-        assert!(err.contains("corrupt JSON"));
-        // corrupt file was backed up, not deleted
+        // corrupt files recover to defaults (backed up, never fatal)
+        assert!(read_json::<StatsDb>(&p2).unwrap().is_none());
         assert!(!p2.exists());
         let names: Vec<String> = fs::read_dir(t.path())
             .unwrap()
@@ -744,6 +751,10 @@ mod tests {
             .filter(|n| n.starts_with("bad.corrupt"))
             .count();
         assert_eq!(n, 1, "files: {names:?}");
+        // a read failure that is not JSON (e.g. permission) still errors
+        let p3 = t.path().join("dir.json");
+        fs::create_dir(&p3).unwrap();
+        assert!(read_json::<StatsDb>(&p3).is_err());
     }
 
     #[test]
@@ -964,6 +975,7 @@ mod tests {
 
     #[test]
     fn discovery_override_env() {
+        let _g = crate::testutil::ENV_LOCK.lock().unwrap();
         let t = temp();
         let home = t.path().join("home");
         let paths = Paths {

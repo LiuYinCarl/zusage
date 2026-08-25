@@ -167,10 +167,9 @@ impl App {
         let has_agent = crate::agent::agent_installed();
         let ts_coverage = self.ts_coverage();
         let now = history::unix_now();
-        let last_capture = std::fs::read_to_string(self.paths.state_file())
+        let last_capture = crate::store::LocalState::load(&self.paths.state_file())
             .ok()
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-            .and_then(|v| v.get("last_capture_ts").and_then(|x| x.as_i64()));
+            .and_then(|s| s.last_capture_ts);
         findings.extend(doctor::check_data_sources(
             has_hook,
             has_agent,
@@ -247,6 +246,8 @@ impl App {
         if self.selected >= self.rows.len() {
             self.selected = self.rows.len().saturating_sub(1);
         }
+        // Reset the table scroll state so a filtered/sorted view starts at top.
+        self.table_state = TableState::default();
     }
 
     fn spark_for(&self, tool: &str, hosts: &[String]) -> Vec<u32> {
@@ -337,13 +338,16 @@ impl App {
                 self.rebuild_rows();
             }
             KeyCode::Char('f') => {
-                self.source_filter = match self.source_filter {
-                    None => Some(Source::Cargo),
-                    Some(Source::Cargo) => Some(Source::Brew),
-                    Some(Source::Brew) => Some(Source::Go),
-                    Some(Source::Go) => Some(Source::Manual),
-                    Some(Source::Manual) => None,
+                // Cycle through all known sources (Source::ALL is the single
+                // extension point for new sources).
+                let next = match self.source_filter {
+                    None => Source::ALL.first(),
+                    Some(cur) => {
+                        let idx = Source::ALL.iter().position(|s| *s == cur);
+                        idx.and_then(|i| Source::ALL.get(i + 1))
+                    }
                 };
+                self.source_filter = next.copied();
                 self.rebuild_rows();
             }
             KeyCode::Char('m') => {
@@ -997,7 +1001,12 @@ mod tests {
             ": 10:1;git status\n: 11:1;rg foo\n: 12:1;ls -la\n",
         )
         .unwrap();
-        std::env::set_var("ZUSAGE_HOST_ID", "h-test");
+        // Seed host identity through state.json (no global env mutation, so
+        // unit tests stay safe under parallel execution).
+        let mut local = crate::store::LocalState::new();
+        local.host_id = "h-test".into();
+        local.hostname = "testhost".into();
+        local.save(&paths.state_file()).unwrap();
         (t, paths)
     }
 
@@ -1028,7 +1037,6 @@ mod tests {
         assert_eq!(a.rows[0].total, 1);
         assert!(a.stats.tool_total(&[], "git") == 1);
         assert_eq!(a.report.host_id, "h-test");
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]
@@ -1045,7 +1053,6 @@ mod tests {
         assert_eq!(a.sort, SortBy::Source);
         a.handle_key(key('s'));
         assert_eq!(a.sort, SortBy::Uses);
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]
@@ -1064,7 +1071,6 @@ mod tests {
         assert_eq!(a.selected, 0);
         a.handle_key(key_code(KeyCode::Up));
         assert_eq!(a.selected, 2);
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]
@@ -1076,7 +1082,6 @@ mod tests {
         assert_eq!(a.detail_tab, 0);
         a.handle_key(key_code(KeyCode::Esc));
         assert_eq!(a.view, View::List);
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]
@@ -1108,7 +1113,6 @@ mod tests {
         a.handle_key(key(']'));
         a.handle_key(key(']'));
         assert_eq!(a.window_days, 365); // clamps at 365
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]
@@ -1135,7 +1139,6 @@ mod tests {
         let reg = ToolsFile::load(&a.paths.tools_file()).unwrap();
         assert!(reg.tools.iter().any(|t| t.name == "mytool"));
         assert!(a.rows.iter().any(|r| r.tool.name == "mytool"));
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]
@@ -1147,7 +1150,6 @@ mod tests {
         let reg = ToolsFile::load(&a.paths.tools_file()).unwrap();
         assert!(!reg.tools.iter().any(|t| t.name == "ls"));
         assert!(!a.rows.iter().any(|r| r.tool.name == "ls"));
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]
@@ -1165,7 +1167,6 @@ mod tests {
         a.handle_key(key('f'));
         assert_eq!(a.source_filter, None);
         assert_eq!(a.rows.len(), 3);
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]
@@ -1177,7 +1178,6 @@ mod tests {
         assert_eq!(a.host_filter.as_deref(), Some("h-test"));
         a.handle_key(key('m'));
         assert_eq!(a.host_filter, None); // wraps
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]
@@ -1196,7 +1196,6 @@ mod tests {
         a3.mode = Mode::Adding;
         assert!(!a3.handle_key(key('q')));
         assert_eq!(a3.input, "q");
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]
@@ -1210,7 +1209,6 @@ mod tests {
         assert_eq!(a.mode, Mode::Help);
         a.handle_key(key('h'));
         assert_eq!(a.mode, Mode::Normal);
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]
@@ -1220,7 +1218,6 @@ mod tests {
         a.handle_key(key('r'));
         assert_eq!(a.report.events_ingested, 0); // nothing new
         assert!(a.message.is_some());
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]
@@ -1234,7 +1231,6 @@ mod tests {
             assert!(out.contains("Uses"));
             assert!(out.contains("zusage"));
         }
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]
@@ -1267,7 +1263,6 @@ mod tests {
             fix: None,
         }];
         assert!(a.health_line().contains("healthy"));
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]
@@ -1286,7 +1281,6 @@ mod tests {
         a.selected = a.rows.iter().position(|r| r.tool.name == "ls").unwrap();
         let out = render(&mut a, 80, 24);
         assert!(out.contains("ls -la"), "out: {out}");
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]
@@ -1297,7 +1291,6 @@ mod tests {
         a.detail_tab = 3;
         let out = render(&mut a, 80, 24);
         assert!(out.contains("No recent commands"), "out: {out}");
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]
@@ -1305,7 +1298,6 @@ mod tests {
         let mut a = app();
         a.add_tool(""); // empty name -> error message, no registry change
         assert!(a.message.as_deref().unwrap_or("").contains("add failed"));
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]
@@ -1345,7 +1337,6 @@ mod tests {
         a.handle_key(key('k'));
         assert_eq!(a.scroll, 1);
         let _ = render(&mut a, 60, 20);
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]
@@ -1355,7 +1346,6 @@ mod tests {
         std::fs::write(home.join(".bashrc"), "export HISTSIZE=100\n").unwrap();
         let a = App::new(paths, false).unwrap();
         assert!(!a.health.is_empty());
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]
@@ -1366,7 +1356,6 @@ mod tests {
         b.stats = StatsDb::new();
         assert_eq!(b.ts_coverage(), 0.0);
         assert_eq!(a.ts_coverage(), 1.0); // all ts events
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]
@@ -1381,7 +1370,6 @@ mod tests {
                 assert!(!out.contains("PANIC"));
             }
         }
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]
@@ -1415,7 +1403,6 @@ mod tests {
         let out2 = render(&mut a, 60, 20);
         assert!(out2.contains("help"));
         assert!(out2.contains("keybindings"));
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]
@@ -1455,19 +1442,14 @@ mod tests {
         assert!(!a.health.is_empty());
         let line = a.health_line();
         assert!(line.contains("doctor") || line.contains("healthy"));
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]
     fn host_breakdown_string() {
         let a = app();
         let s = a.host_breakdown("git");
-        assert!(
-            s.contains("unknown") || s.contains("h-test"),
-            "breakdown: {s}"
-        );
+        assert!(s.contains("testhost"), "breakdown: {s}");
         assert!(a.host_breakdown("nope") == "-");
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]

@@ -95,7 +95,7 @@ pub fn capture_local(paths: &Paths, force: bool) -> Result<CaptureReport> {
             continue;
         }
         report.files_read += 1;
-        let parsed = parse_kind(&kind, &data, &host);
+        let parsed = parse_kind(&kind, &data);
         let mut evs: Vec<Event> = parsed
             .into_iter()
             .map(|(ts, cmd)| Event::new(ts, &kind, &host, cmd))
@@ -117,6 +117,11 @@ pub fn capture_local(paths: &Paths, force: bool) -> Result<CaptureReport> {
         append_events(&paths.events_file(), &events)
             .with_context(|| "append events".to_string())?;
         report.new_events = events.len();
+        // Only touch stats when there is something new (keeps idle captures
+        // write-free).
+        stats
+            .save(&paths.stats_file())
+            .with_context(|| "save stats".to_string())?;
     }
     local.last_capture_ts = Some(history::unix_now());
     local
@@ -125,9 +130,6 @@ pub fn capture_local(paths: &Paths, force: bool) -> Result<CaptureReport> {
     cursors
         .save(&paths.history_state_file())
         .with_context(|| "save cursors".to_string())?;
-    stats
-        .save(&paths.stats_file())
-        .with_context(|| "save stats".to_string())?;
     compact_if_needed(paths).with_context(|| "compact events".to_string())?;
     compact_usage_log(&hook_log).with_context(|| "compact usage".to_string())?;
 
@@ -148,21 +150,18 @@ fn read_by_plan(path: &Path, prev: Option<&FileCursor>, force: bool) -> (Vec<u8>
     } else {
         history::capture_plan(prev, size, mtime)
     };
-    let (data, _consumed) = match plan {
+    // On read failure fall back to an empty read and a zero offset, so the next
+    // run re-reads (dedup makes that safe).
+    let (data, consumed) = match plan {
         Plan::Skip => (Vec::new(), prev.map(|p| p.offset).unwrap_or(0)),
         Plan::Diff { from } => history::read_from(path, from).unwrap_or_default(),
         Plan::Full => history::read_full(path).unwrap_or_default(),
-    };
-    let new_offset = match plan {
-        Plan::Diff { from } => from + data.len() as u64,
-        Plan::Full => data.len() as u64,
-        Plan::Skip => prev.map(|p| p.offset).unwrap_or(0),
     };
     (
         data,
         FileCursor {
             size,
-            offset: new_offset,
+            offset: consumed,
             mtime_ns: mtime,
         },
     )
@@ -180,11 +179,12 @@ pub fn capture_foreign_file(
     let mut stats = StatsDb::load(&paths.stats_file())?;
     let (names, aliases) = tool::build_indexes(&tools);
     let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
-    let events: Vec<Event> = parse_kind(kind, &bytes, host)
+    let events: Vec<Event> = parse_kind(kind, &bytes)
         .into_iter()
         .map(|(ts, cmd)| Event::new(ts, kind, host, cmd))
         .collect();
-    let rep = apply_events(&mut stats, &events, host, &hostname(), &names, &aliases);
+    // The imported host has no known display name; host_label falls back to the id.
+    let rep = apply_events(&mut stats, &events, host, "", &names, &aliases);
     if !events.is_empty() {
         append_events(&paths.events_file(), &events)
             .with_context(|| "append events".to_string())?;
@@ -272,7 +272,7 @@ fn import_events(events: &[Event], paths: &Paths, stats: &mut StatsDb) -> Result
 }
 
 /// Parse raw bytes as a given history format into (ts, cmd) pairs.
-pub fn parse_kind(kind: &str, bytes: &[u8], _host: &str) -> Vec<(Option<i64>, String)> {
+pub fn parse_kind(kind: &str, bytes: &[u8]) -> Vec<(Option<i64>, String)> {
     let text = history::lossy(bytes);
     match kind {
         "zsh" => history::parse_zsh(&text),
@@ -419,27 +419,27 @@ mod tests {
     #[test]
     fn parse_kind_dispatches() {
         assert_eq!(
-            parse_kind("zsh", b": 1:2;git status\n", "h"),
+            parse_kind("zsh", b": 1:2;git status\n"),
             vec![(Some(1), "git status".to_string())]
         );
         assert_eq!(
-            parse_kind("bash", b"#1\ngit status\n", "h"),
+            parse_kind("bash", b"#1\ngit status\n"),
             vec![(Some(1), "git status".to_string())]
         );
         assert_eq!(
-            parse_kind("fish", b"- cmd: ls\n  when: 1\n", "h"),
+            parse_kind("fish", b"- cmd: ls\n  when: 1\n"),
             vec![(Some(1), "ls".to_string())]
         );
         assert_eq!(
-            parse_kind("hook", b"1\tls\n", "h"),
+            parse_kind("hook", b"1\tls\n"),
             vec![(Some(1), "ls".to_string())]
         );
         assert_eq!(
-            parse_kind("unknown", b": 1:2;x\n", "h"),
+            parse_kind("unknown", b": 1:2;x\n"),
             vec![(Some(1), "x".to_string())]
         );
         // binary garbage must not panic and yields at most one lossy entry
-        let got = parse_kind("zsh", b"\xff\xfe", "h");
+        let got = parse_kind("zsh", b"\xff\xfe");
         assert!(got.len() <= 1, "{got:?}");
     }
 
@@ -452,7 +452,10 @@ mod tests {
             ": 1:1;git status\n: 2:1;rg foo\n",
         )
         .unwrap();
-        std::env::set_var("ZUSAGE_HOST_ID", "h-test");
+        let mut local = LocalState::new();
+        local.host_id = "h-test".into();
+        local.hostname = "testhost".into();
+        local.save(&paths.state_file()).unwrap();
         let rep = capture_local(&paths, false).unwrap();
         assert_eq!(rep.host_id, "h-test");
         assert_eq!(rep.events_ingested, 2);
@@ -473,7 +476,6 @@ mod tests {
         assert_eq!(rep2.files_read, 0);
         let stats2 = StatsDb::load(&paths.stats_file()).unwrap();
         assert_eq!(stats2.tool_total(&[], "git"), 1);
-        std::env::remove_var("ZUSAGE_HOST_ID");
     }
 
     #[test]
@@ -647,6 +649,7 @@ mod tests {
 
     #[test]
     fn detect_host_id_override_and_fallback() {
+        let _g = crate::testutil::ENV_LOCK.lock().unwrap();
         std::env::set_var("ZUSAGE_HOST_ID", "custom-id");
         assert_eq!(detect_host_id(), "custom-id");
         std::env::remove_var("ZUSAGE_HOST_ID");
@@ -656,6 +659,7 @@ mod tests {
 
     #[test]
     fn hostname_override() {
+        let _g = crate::testutil::ENV_LOCK.lock().unwrap();
         std::env::set_var("ZUSAGE_HOSTNAME", "work");
         assert_eq!(hostname(), "work");
         std::env::remove_var("ZUSAGE_HOSTNAME");

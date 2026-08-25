@@ -232,6 +232,7 @@ mod tests {
 
     #[test]
     fn install_and_uninstall_real_paths() {
+        let _g = crate::testutil::ENV_LOCK.lock().unwrap();
         let t = tempfile::TempDir::new().unwrap();
         let home = t.path().join("home");
         let bin = t.path().join("zusage-bin");
@@ -271,6 +272,7 @@ mod tests {
 
     #[test]
     fn agent_dir_respects_home() {
+        let _g = crate::testutil::ENV_LOCK.lock().unwrap();
         let t = tempfile::TempDir::new().unwrap();
         let old_home = std::env::var_os("HOME");
         std::env::set_var("HOME", t.path());

@@ -437,6 +437,7 @@ mod tests {
 
     #[test]
     fn which_finds_on_path() {
+        let _g = crate::testutil::ENV_LOCK.lock().unwrap();
         let t = temp();
         let dir = t.path().join("pbin");
         fs::create_dir_all(&dir).unwrap();

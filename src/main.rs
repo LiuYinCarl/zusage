@@ -184,11 +184,17 @@ fn cmd_list(paths: &Paths, sort: &str, host: Option<&str>, source: Option<&str>)
     let stats = StatsDb::load(&paths.stats_file())?;
     let host_ids = resolve_hosts(&stats, host);
     let source_filter = match source {
-        Some("cargo") => Some(Source::Cargo),
-        Some("brew") => Some(Source::Brew),
-        Some("go") => Some(Source::Go),
-        Some("manual") => Some(Source::Manual),
-        Some(other) => anyhow::bail!("unknown source filter: {other} (cargo|brew|go|manual)"),
+        Some(s) => match Source::ALL.iter().find(|c| c.label() == s) {
+            Some(c) => Some(*c),
+            None => anyhow::bail!(
+                "unknown source filter: {s} ({})",
+                Source::ALL
+                    .iter()
+                    .map(|c| c.label())
+                    .collect::<Vec<_>>()
+                    .join("|")
+            ),
+        },
         None => None,
     };
 
@@ -604,4 +610,14 @@ fn detect_history_kind(path: &Path) -> String {
             "zsh".to_string()
         }
     }
+}
+
+/// Test-only shared state. `ENV_LOCK` serializes unit tests that mutate global
+/// environment variables so parallel execution cannot race (same pattern as
+/// basilk's ENV_LOCK).
+#[cfg(test)]
+pub(crate) mod testutil {
+    use std::sync::Mutex;
+
+    pub static ENV_LOCK: Mutex<()> = Mutex::new(());
 }
