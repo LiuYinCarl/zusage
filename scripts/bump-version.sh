@@ -16,6 +16,15 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+# --- make sure we are releasing from a synced history ------------------------
+# Computing the bump from a diverged local history produces wrong versions and
+# tag collisions; a normal flow (push, then release) always passes this.
+git fetch origin 2>/dev/null || true
+if [[ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]]; then
+    echo "local main differs from origin/main — run 'git pull --rebase' first" >&2
+    exit 1
+fi
+
 # --- find the commit range since the last tag --------------------------------
 LAST_TAG="$(git describe --tags --abbrev=0 2>/dev/null || echo '')"
 if [[ -n "$LAST_TAG" ]]; then
@@ -64,12 +73,6 @@ case "$BUMP" in
         ;;
 esac
 NEW="$MAJOR.$MINOR.$PATCH"
-
-# --- safety: the tag must not already exist (e.g. out-of-sync history) ---------
-if git rev-parse "v$NEW" >/dev/null 2>&1; then
-    echo "tag v$NEW already exists — sync your history (git pull --rebase) first" >&2
-    exit 1
-fi
 
 # --- write the new version into Cargo.toml + Cargo.lock ------------------------
 python3 - "$NEW" <<'EOF'
