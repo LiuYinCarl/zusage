@@ -501,6 +501,12 @@ fn cmd_doctor(paths: &Paths, apply: bool) -> Result<()> {
         let mut applied = 0;
         for f in &findings {
             if let Some(fix) = &f.fix {
+                // `zusage ...` fixes are commands for the user to run (e.g.
+                // `zusage hook install`), not shell config — never write them
+                // into rc files.
+                if fix.starts_with("zusage ") {
+                    continue;
+                }
                 let rc = match f.shell {
                     "zsh" => paths.home.join(".zshrc"),
                     "bash" => paths.home.join(".bashrc"),
