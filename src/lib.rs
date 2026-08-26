@@ -610,4 +610,3 @@ pub(crate) mod testutil {
         ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
-

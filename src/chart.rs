@@ -41,6 +41,25 @@ pub fn render_bars(data: &[(String, u32)], width: usize) -> String {
     out
 }
 
+/// Render one horizontal bar scaled to `max`: filled blocks over a dim base.
+/// Used for the TUI distribution tables. Zero values render as the empty base.
+pub fn bar(value: u32, max: u32, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let filled = if value == 0 {
+        0
+    } else {
+        ((value as f64 / max.max(1) as f64) * width as f64).ceil() as usize
+    };
+    let filled = filled.min(width);
+    let mut s = String::with_capacity(width);
+    for i in 0..width {
+        s.push(if i < filled { '█' } else { '░' });
+    }
+    s
+}
+
 /// Render a compact sparkline (used for the per-tool 7-day trend in the TUI).
 /// Returns a string of block characters, one per value.
 pub fn sparkline(values: &[u32], width: usize) -> String {
@@ -150,6 +169,18 @@ mod tests {
         let data = vec![("中文".to_string(), 2)];
         let out = render_bars(&data, 30);
         assert!(out.contains("中文"));
+    }
+
+    #[test]
+    fn bar_scales_and_pads() {
+        assert_eq!(bar(0, 10, 5), "░░░░░");
+        assert_eq!(bar(10, 10, 5), "█████");
+        assert_eq!(bar(5, 10, 5), "███░░"); // ceil(0.5*5)
+        assert_eq!(bar(1, 100, 5), "█░░░░"); // ceil(0.01*5)=1
+        assert_eq!(bar(10, 10, 0), "");
+        assert_eq!(bar(0, 0, 4), "░░░░"); // max falls back to 1
+                                          // value above max clamps
+        assert_eq!(bar(20, 10, 4), "████");
     }
 
     #[test]

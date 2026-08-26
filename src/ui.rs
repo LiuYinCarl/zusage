@@ -10,11 +10,8 @@ use anyhow::Result;
 use chrono::TimeZone;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{
-    Axis, Block, Borders, Cell, Chart, Dataset, Paragraph, Row, Table, TableState, Tabs, Wrap,
-};
+use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Tabs, Wrap};
 use ratatui::Frame;
 
 use crate::capture::{self, CaptureReport};
@@ -711,96 +708,105 @@ impl App {
         let series = stats::daily_series(&self.stats, hosts, tool);
         let today = chrono::Local::now().date_naive();
         let filled = crate::chart::fill_daily_series(&series, self.window_days, today);
-        let max = filled.iter().map(|(_, v)| *v).max().unwrap_or(0).max(1);
-        let data: Vec<(f64, f64)> = filled
-            .iter()
-            .enumerate()
-            .map(|(i, (_, v))| (i as f64, *v as f64))
+        let rows: Vec<(String, u32)> = filled
+            .into_iter()
+            .map(|(d, v)| (crate::chart::short_date(&d), v))
             .collect();
-        let datasets = vec![Dataset::default()
-            .data(&data)
-            .name(tool)
-            .marker(Marker::Braille)
-            .style(Style::default().fg(Color::Cyan))];
-        let mut labels = Vec::new();
-        let step = (filled.len() / 8).max(1);
-        for (i, (d, _)) in filled.iter().enumerate() {
-            if i % step == 0 {
-                labels.push(Span::from(crate::chart::short_date(d)));
-            }
-        }
-        let chart = Chart::new(datasets)
-            .block(
-                Block::bordered().title(format!(" daily usage (last {} days) ", self.window_days)),
-            )
-            .x_axis(
-                Axis::default()
-                    .bounds([0.0, (filled.len().max(1) - 1) as f64])
-                    .labels(labels),
-            )
-            .y_axis(
-                Axis::default()
-                    .bounds([0.0, max as f64])
-                    .labels(vec![Span::from("0"), Span::from(format!("{max}"))]),
-            );
-        f.render_widget(chart, area);
+        self.render_distribution(
+            f,
+            area,
+            format!(" daily usage (last {} days) ", self.window_days),
+            Color::Cyan,
+            rows,
+        );
     }
 
     fn render_hourly(&self, f: &mut Frame, tool: &str, hosts: &[String], area: Rect) {
         let hours = stats::hour_series(&self.stats, hosts, tool);
-        let max = hours.iter().copied().max().unwrap_or(0).max(1);
-        let data: Vec<(f64, f64)> = hours
+        let rows: Vec<(String, u32)> = hours
             .iter()
             .enumerate()
-            .map(|(i, &v)| (i as f64, v as f64))
+            .map(|(h, &v)| (format!("{h:02}:00"), v))
             .collect();
-        let datasets = vec![Dataset::default()
-            .data(&data)
-            .name(tool)
-            .marker(Marker::Braille)
-            .style(Style::default().fg(Color::Magenta))];
-        let labels = vec![
-            Span::from("0"),
-            Span::from("6"),
-            Span::from("12"),
-            Span::from("18"),
-            Span::from("23"),
-        ];
-        let chart = Chart::new(datasets)
-            .block(Block::bordered().title(" hour-of-day distribution "))
-            .x_axis(Axis::default().bounds([0.0, 23.0]).labels(labels))
-            .y_axis(
-                Axis::default()
-                    .bounds([0.0, max as f64])
-                    .labels(vec![Span::from("0"), Span::from(format!("{max}"))]),
-            );
-        f.render_widget(chart, area);
+        self.render_distribution(
+            f,
+            area,
+            " hour-of-day distribution ".to_string(),
+            Color::Magenta,
+            rows,
+        );
     }
 
     fn render_weekday(&self, f: &mut Frame, tool: &str, hosts: &[String], area: Rect) {
         let days = stats::weekday_series(&self.stats, hosts, tool);
         let names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-        let max = days.iter().copied().max().unwrap_or(0).max(1);
-        let data: Vec<(f64, f64)> = days
+        let rows: Vec<(String, u32)> = days
             .iter()
             .enumerate()
-            .map(|(i, &v)| (i as f64, v as f64))
+            .map(|(i, &v)| (names[i].to_string(), v))
             .collect();
-        let datasets = vec![Dataset::default()
-            .data(&data)
-            .name(tool)
-            .marker(Marker::Braille)
-            .style(Style::default().fg(Color::Yellow))];
-        let labels: Vec<Span> = names.iter().map(|n| Span::from(*n)).collect();
-        let chart = Chart::new(datasets)
-            .block(Block::bordered().title(" day-of-week distribution "))
-            .x_axis(Axis::default().bounds([0.0, 6.0]).labels(labels))
-            .y_axis(
-                Axis::default()
-                    .bounds([0.0, max as f64])
-                    .labels(vec![Span::from("0"), Span::from(format!("{max}"))]),
+        self.render_distribution(
+            f,
+            area,
+            " day-of-week distribution ".to_string(),
+            Color::Yellow,
+            rows,
+        );
+    }
+
+    /// Render a `label | uses | bar` table. `scroll` picks the visible window.
+    fn render_distribution(
+        &self,
+        f: &mut Frame,
+        area: Rect,
+        title: String,
+        color: Color,
+        rows: Vec<(String, u32)>,
+    ) {
+        let empty = rows.iter().all(|(_, v)| *v == 0);
+        if empty {
+            f.render_widget(
+                Paragraph::new(
+                    "no timestamped data yet — install the hook (`zusage hook install`)",
+                )
+                .block(Block::bordered().title(title)),
+                area,
             );
-        f.render_widget(chart, area);
+            return;
+        }
+        let max = rows.iter().map(|(_, v)| *v).max().unwrap_or(1).max(1);
+        let bar_width = area.width.saturating_sub(22).max(4) as usize;
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        let header = Row::new(vec![
+            Cell::from("when").style(bold),
+            Cell::from("uses").style(bold),
+            Cell::from("trend").style(bold),
+        ]);
+        let visible = area.height.saturating_sub(3) as usize; // border + header
+        let table_rows: Vec<Row> = rows
+            .iter()
+            .skip(self.scroll)
+            .take(visible)
+            .map(|(label, v)| {
+                Row::new(vec![
+                    Cell::from(label.clone()),
+                    Cell::from(v.to_string()),
+                    Cell::from(Span::styled(
+                        crate::chart::bar(*v, max, bar_width),
+                        Style::default().fg(color),
+                    )),
+                ])
+            })
+            .collect();
+        let widths = [
+            Constraint::Length(10),
+            Constraint::Length(6),
+            Constraint::Min(4),
+        ];
+        let table = Table::new(table_rows, widths)
+            .header(header)
+            .block(Block::bordered().title(title));
+        f.render_widget(table, area);
     }
 
     fn render_recent(&self, f: &mut Frame, tool: &str, area: Rect) {
@@ -1314,6 +1320,68 @@ mod tests {
         assert_eq!(a.host_filter.as_deref(), Some("h2"));
         a.cycle_host_filter();
         assert_eq!(a.host_filter, None);
+    }
+
+    #[test]
+    fn detail_distribution_tables_render_rows() {
+        let mut a = app();
+        // Seed today's data so the 30-day window is not empty.
+        let today = chrono::Local::now()
+            .date_naive()
+            .format("%Y-%m-%d")
+            .to_string();
+        for t in ["git", "ls"] {
+            if let Some(h) = a.stats.hosts.get_mut("h-test") {
+                if let Some(s) = h.tools.get_mut(t) {
+                    s.days.insert(today.clone(), 3);
+                    s.hours[8] = 3;
+                    s.weekdays[3] = 3;
+                }
+            }
+        }
+        a.rebuild_rows();
+        a.handle_key(key_code(KeyCode::Enter));
+        // timeline tab: date labels + counts + bar column (7-day window so
+        // today's row with the seeded count is visible)
+        a.detail_tab = 0;
+        a.handle_key(key('[')); // 30 -> 14
+        a.handle_key(key('[')); // 14 -> 7
+        let out = render(&mut a, 80, 24);
+        assert!(out.contains("daily usage"), "out: {out}");
+        assert!(out.contains("trend"), "out: {out}");
+        assert!(out.contains(" 3 "), "out: {out}");
+        // hourly tab: 08:00 bucket has the events
+        a.detail_tab = 1;
+        let out2 = render(&mut a, 80, 24);
+        assert!(out2.contains("08:00"), "out2: {out2}");
+        assert!(out2.contains("uses"), "out2: {out2}");
+        // weekday tab: all seven rows render
+        a.detail_tab = 2;
+        let out3 = render(&mut a, 80, 24);
+        for day in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] {
+            assert!(out3.contains(day), "missing {day} in: {out3}");
+        }
+    }
+
+    #[test]
+    fn detail_distribution_empty_state() {
+        let t = tempfile::TempDir::new().unwrap();
+        let paths = Paths::sandbox(t.path().join("data"), t.path().join("home"));
+        paths.ensure_dirs().unwrap();
+        let mut reg = ToolsFile::new();
+        reg.tools.push(Tool {
+            name: "git".into(),
+            source: Some(Source::Manual),
+            path: None,
+            added_at: None,
+            alias_of: None,
+        });
+        reg.save(&paths.tools_file()).unwrap();
+        let mut a = App::new(paths, false).unwrap();
+        a.handle_key(key_code(KeyCode::Enter));
+        a.detail_tab = 1;
+        let out = render(&mut a, 80, 24);
+        assert!(out.contains("no timestamped data yet"), "out: {out}");
     }
 
     #[test]
