@@ -93,7 +93,17 @@ cargo test                        # 单元 + CLI 集成测试
 ./scripts/check-coverage.sh       # 强制行覆盖率 ≥ 95%
 ```
 
-模块结构与约定见 `AGENTS.md`。CI 在 Linux + macOS 上跑 fmt/clippy/测试，并设覆盖率门禁 ≥95%；推送 `v*` tag 会构建发布二进制并发布到 crates.io。
+模块结构与约定见 `AGENTS.md`。CI 在 Linux + macOS 上跑 fmt/clippy/测试，并设覆盖率门禁 ≥95%。
+
+### 发布版本
+
+没有发布机器人——每次提交后由你决定何时发版：
+
+```sh
+./scripts/bump-version.sh   # 语义版本递增（feat!→major/0.x-minor，feat→minor，其余→patch）+ 打 vX.Y.Z tag + push
+```
+
+推送 `v*` tag 会构建发布二进制并发布到 crates.io。
 
 ## %s
 

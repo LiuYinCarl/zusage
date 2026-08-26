@@ -131,5 +131,15 @@ cargo test                        # unit + CLI integration tests
 ```
 
 See `AGENTS.md` for the module map and conventions. CI runs fmt/clippy/tests on
-Linux + macOS and gates coverage at ≥ 95%; pushing a `v*` tag builds release
-binaries and publishes to crates.io.
+Linux + macOS and gates coverage at ≥ 95%.
+
+### Releasing a version
+
+There is no release robot — releasing is a deliberate action after each commit:
+
+```sh
+./scripts/bump-version.sh   # semver bump (feat!→major/0.x-minor, feat→minor,
+                            # else patch) + tag vX.Y.Z + push
+```
+
+Pushing a `v*` tag builds release binaries and publishes to crates.io.

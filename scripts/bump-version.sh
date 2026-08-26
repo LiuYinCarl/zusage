@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Semantic version bump for zusage.
 #
-# Runs on every push to `main` (via .github/workflows/release-bot.yml) and on
-# demand locally. Decides the bump type from the commit messages since the last
-# tag, following semantic versioning (safe for 0.x):
+# Run manually after each commit to release a new version (there is no
+# release robot; releasing is always a human decision). Decides the bump type
+# from the commit messages since the last tag, following semantic versioning
+# (safe for 0.x):
 #
 #   - any commit with "BREAKING CHANGE" or "!: "  -> major (0.x: minor)
 #   - any commit starting with "feat"            -> minor
@@ -77,8 +78,7 @@ open('Cargo.lock', 'w').write(l)
 EOF
 
 git add Cargo.toml Cargo.lock
-git -c user.name="zusage-release-bot" -c user.email="release@zusage.local" \
-    commit -q -m "[release] v$NEW"
+git commit -q -m "[release] v$NEW"
 git tag "v$NEW"
 git push origin HEAD --tags
 echo "released v$NEW (bump: $BUMP, commits: $(echo "$NEW_COMMITS" | wc -l | tr -d ' '))"

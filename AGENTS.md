@@ -14,6 +14,9 @@ aggregates across machines.
   `./scripts/check-coverage.sh` (threshold 95%, enforced by `.github/workflows/ci.yml`).
 - **Perf**: `tests/perf.rs` holds regression budgets (run with `cargo test`);
   `cargo bench` runs precise criterion benchmarks in `benches/bench.rs`.
+- **Releasing**: no release bot — run `scripts/bump-version.sh` manually after
+  each commit; it bumps semver, tags `vX.Y.Z` and pushes. Tag pushes build the
+  release binaries (`.github/workflows/release.yml`).
 - **Lint**: `cargo clippy --workspace --all-targets -- -D warnings`
 - **Format**: `cargo fmt` (checked in CI).
 
