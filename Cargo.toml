@@ -1,6 +1,6 @@
 [package]
 name = "zusage"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Track usage frequency and time distribution of CLI tools installed via cargo, Homebrew and Go, across machines"
 license = "MIT OR Apache-2.0"
