@@ -65,6 +65,12 @@ case "$BUMP" in
 esac
 NEW="$MAJOR.$MINOR.$PATCH"
 
+# --- safety: the tag must not already exist (e.g. out-of-sync history) ---------
+if git rev-parse "v$NEW" >/dev/null 2>&1; then
+    echo "tag v$NEW already exists — sync your history (git pull --rebase) first" >&2
+    exit 1
+fi
+
 # --- write the new version into Cargo.toml + Cargo.lock ------------------------
 python3 - "$NEW" <<'EOF'
 import re, sys
