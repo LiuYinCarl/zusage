@@ -498,23 +498,34 @@ fn cmd_doctor(paths: &Paths, apply: bool) -> Result<()> {
     }
 
     if apply {
-        let mut applied = 0;
+        // Group writable fixes per shell and write one `#####`-delimited block
+        // per rc file (instead of scattered lines). `zusage ...` suggestions are
+        // commands for the user to run, not shell config — never written.
+        let mut per_shell: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
         for f in &findings {
             if let Some(fix) = &f.fix {
-                // `zusage ...` fixes are commands for the user to run (e.g.
+                // `zusage ...` lines are commands for the user to run (e.g.
                 // `zusage hook install`), not shell config — never write them
-                // into rc files.
-                if fix.starts_with("zusage ") {
+                // into rc files. Comment-only mentions are harmless and kept.
+                let keep: Vec<&str> = fix
+                    .lines()
+                    .filter(|l| !l.trim_start().starts_with("zusage "))
+                    .collect();
+                if keep.is_empty() {
                     continue;
                 }
-                let rc = match f.shell {
-                    "zsh" => paths.home.join(".zshrc"),
-                    "bash" => paths.home.join(".bashrc"),
-                    _ => continue,
-                };
-                doctor::apply_fix(&rc, fix)?;
-                applied += 1;
+                per_shell.entry(f.shell).or_default().push(keep.join("\n"));
             }
+        }
+        let mut applied = 0;
+        for (shell, fixes) in per_shell {
+            let rc = match shell {
+                "zsh" => paths.home.join(".zshrc"),
+                "bash" => paths.home.join(".bashrc"),
+                _ => continue,
+            };
+            doctor::apply_block(&rc, &fixes.join("\n"))?;
+            applied += fixes.len();
         }
         println!("applied {applied} fixes (review your rc files)");
     }

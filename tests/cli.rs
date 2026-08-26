@@ -354,7 +354,14 @@ fn cli_doctor_reports_and_applies() {
         .stdout(predicate::str::contains("applied"));
     let rc = fs::read_to_string(s2.home.join(".zshrc")).unwrap();
     assert!(rc.contains("setopt EXTENDED_HISTORY"));
-    assert!(rc.contains("zusage doctor: applied fix"));
+    // all applied fixes live inside one ####-delimited block
+    assert!(rc.contains("##### zusage doctor (managed by zusage) #####"));
+    assert!(rc.contains("##### end zusage doctor #####"));
+    // command suggestions are never written as executable lines into the rc
+    assert!(
+        !rc.lines().any(|l| l.trim_start().starts_with("zusage ")),
+        "rc: {rc}"
+    );
     // bash with HISTTIMEFORMAT
     let s3 = sandbox();
     write_rc(

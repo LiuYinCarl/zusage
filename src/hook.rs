@@ -7,16 +7,17 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-/// Marker comment used to delimit the zusage-managed block in rc files.
-pub const HOOK_MARKER: &str = "# >>> zusage hook (managed by `zusage hook`) >>>";
-pub const HOOK_MARKER_END: &str = "# <<< zusage hook <<<";
+/// Markers used to delimit the zusage-managed block in rc files. The whole
+/// block sits between two `#####` comment lines so it is easy to spot.
+pub const HOOK_MARKER: &str = "##### zusage hook (managed by zusage) #####";
+pub const HOOK_MARKER_END: &str = "##### end zusage hook #####";
 
 /// Generate the zsh hook snippet. Zero subprocess forks: uses the built-in
 /// `$EPOCHSECONDS` (zsh/datetime module) and `print`, and only writes when
 /// `$HISTCMD` advanced (guards against prompt redraws and empty entries).
 pub fn zsh_hook_script(log_path: &Path) -> String {
     let log = log_path.display().to_string();
-    const T: &str = r#"# >>> zusage hook (managed by `zusage hook`) >>>
+    const T: &str = r#"##### zusage hook (managed by zusage) #####
 zmodload -s zsh/datetime
 _zusage_log() {
   if [[ $HISTCMD -eq ${_zusage_last_histcmd:-0} ]]; then return; fi
@@ -27,7 +28,7 @@ _zusage_log() {
 }
 autoload -Uz add-zsh-hook
 add-zsh-hook precmd _zusage_log
-# <<< zusage hook <<<
+##### end zusage hook #####
 "#;
     T.replace("{{LOG}}", &log)
 }
@@ -36,7 +37,7 @@ add-zsh-hook precmd _zusage_log
 /// `date +%s` fork is the unavoidable cost on bash (no built-in epoch).
 pub fn bash_hook_script(log_path: &Path) -> String {
     let log = log_path.display().to_string();
-    const T: &str = r#"# >>> zusage hook (managed by `zusage hook`) >>>
+    const T: &str = r#"##### zusage hook (managed by zusage) #####
 _zusage_log() {
   local _zu_cmd
   _zu_cmd=$(history 1 | sed 's/^ *[0-9]* *//')
@@ -48,7 +49,7 @@ if [[ -n $PROMPT_COMMAND ]]; then
 else
   PROMPT_COMMAND=_zusage_log
 fi
-# <<< zusage hook <<<
+##### end zusage hook #####
 "#;
     T.replace("{{LOG}}", &log)
 }
@@ -56,13 +57,13 @@ fi
 /// Generate the fish hook snippet (fish_prompt event).
 pub fn fish_hook_script(log_path: &Path) -> String {
     let log = log_path.display().to_string();
-    const T: &str = r#"# >>> zusage hook (managed by `zusage hook`) >>>
+    const T: &str = r#"##### zusage hook (managed by zusage) #####
 function _zusage_log --on-event fish_prompt
   set -l _zu_cmd (history --function -n 1)
   if test -z "$_zu_cmd"; return; end
   printf '%s\t%s\n' (date +%s) "$_zu_cmd" >> '{{LOG}}' 2>/dev/null
 end
-# <<< zusage hook <<<
+##### end zusage hook #####
 "#;
     T.replace("{{LOG}}", &log)
 }
@@ -91,7 +92,7 @@ pub fn install_hook(shell: &str, home: &Path, log_path: &Path) -> Result<PathBuf
         fs::create_dir_all(parent)?;
     }
     let existing = fs::read_to_string(&rc).unwrap_or_default();
-    let updated = replace_block(&existing, &script);
+    let updated = replace_block(&existing, HOOK_MARKER, HOOK_MARKER_END, &script);
     if updated != existing {
         fs::write(&rc, updated).with_context(|| format!("write {}", rc.display()))?;
     }
@@ -106,7 +107,7 @@ pub fn uninstall_hook(shell: &str, home: &Path) -> Result<(PathBuf, bool)> {
         return Ok((rc, false));
     }
     let existing = fs::read_to_string(&rc)?;
-    let cleaned = remove_block(&existing);
+    let cleaned = remove_block(&existing, HOOK_MARKER, HOOK_MARKER_END);
     if cleaned != existing {
         fs::write(&rc, cleaned)?;
         Ok((rc, true))
@@ -115,13 +116,13 @@ pub fn uninstall_hook(shell: &str, home: &Path) -> Result<(PathBuf, bool)> {
     }
 }
 
-/// Replace the managed block between the markers with `new`, preserving the
-/// rest of the file. If no block exists, the new block is appended after the
-/// existing content (ensuring a trailing newline).
-pub fn replace_block(existing: &str, new: &str) -> String {
-    match (existing.find(HOOK_MARKER), existing.find(HOOK_MARKER_END)) {
+/// Replace the block between `marker` and `end_marker` with `new`, preserving
+/// the rest of the file. If no block exists, the new block is appended after
+/// the existing content (ensuring a trailing newline).
+pub fn replace_block(existing: &str, marker: &str, end_marker: &str, new: &str) -> String {
+    match (existing.find(marker), existing.find(end_marker)) {
         (Some(s), Some(e)) => {
-            let mut end = e + HOOK_MARKER_END.len();
+            let mut end = e + end_marker.len();
             if existing[end..].starts_with('\n') {
                 end += 1;
             }
@@ -143,11 +144,11 @@ pub fn replace_block(existing: &str, new: &str) -> String {
     }
 }
 
-/// Remove the managed block from `content`, cleaning up one blank line before
-/// the block and the newline after it.
-pub fn remove_block(content: &str) -> String {
-    let (start, end) = match (content.find(HOOK_MARKER), content.find(HOOK_MARKER_END)) {
-        (Some(s), Some(e)) => (s, e + HOOK_MARKER_END.len()),
+/// Remove the block between `marker` and `end_marker` from `content`, cleaning
+/// up one blank line before the block and the newline after it.
+pub fn remove_block(content: &str, marker: &str, end_marker: &str) -> String {
+    let (start, end) = match (content.find(marker), content.find(end_marker)) {
+        (Some(s), Some(e)) => (s, e + end_marker.len()),
         _ => return content.to_string(),
     };
     let mut end = end;
@@ -276,35 +277,40 @@ mod tests {
     #[test]
     fn replace_block_preserves_surroundings() {
         let existing =
-            "a\n# >>> zusage hook (managed by `zusage hook`) >>>\nOLD\n# <<< zusage hook <<<\nb\n";
+            "a\n##### zusage hook (managed by zusage) #####\nOLD\n##### end zusage hook #####\nb\n";
         let out = replace_block(
             existing,
-            "# >>> zusage hook (managed by `zusage hook`) >>>\nNEW\n# <<< zusage hook <<<\n",
+            HOOK_MARKER,
+            HOOK_MARKER_END,
+            "##### zusage hook (managed by zusage) #####\nNEW\n##### end zusage hook #####\n",
         );
         assert_eq!(
             out,
-            "a\n# >>> zusage hook (managed by `zusage hook`) >>>\nNEW\n# <<< zusage hook <<<\nb\n"
+            "a\n##### zusage hook (managed by zusage) #####\nNEW\n##### end zusage hook #####\nb\n"
         );
         // no existing block -> append after content with a separating newline
-        let out2 = replace_block("x\n", "BLOCK");
+        let out2 = replace_block("x\n", HOOK_MARKER, HOOK_MARKER_END, "BLOCK");
         assert_eq!(out2, "x\nBLOCK");
-        let out3 = replace_block("", "BLOCK");
+        let out3 = replace_block("", HOOK_MARKER, HOOK_MARKER_END, "BLOCK");
         assert_eq!(out3, "BLOCK");
-        let out4 = replace_block("x", "BLOCK"); // no trailing newline
+        let out4 = replace_block("x", HOOK_MARKER, HOOK_MARKER_END, "BLOCK"); // no trailing newline
         assert_eq!(out4, "x\nBLOCK");
     }
 
     #[test]
     fn remove_block_handles_variants() {
-        let with_block = "a\n\n# >>> zusage hook (managed by `zusage hook`) >>>\nX\n# <<< zusage hook <<<\n\nb\n";
-        let out = remove_block(with_block);
+        let with_block = "a\n\n##### zusage hook (managed by zusage) #####\nX\n##### end zusage hook #####\n\nb\n";
+        let out = remove_block(with_block, HOOK_MARKER, HOOK_MARKER_END);
         assert_eq!(out, "a\nb\n");
         let no_block = "plain";
-        assert_eq!(remove_block(no_block), "plain");
+        assert_eq!(
+            remove_block(no_block, HOOK_MARKER, HOOK_MARKER_END),
+            "plain"
+        );
         // block not followed by blank line
         let tight =
-            "a\n\n# >>> zusage hook (managed by `zusage hook`) >>>\nX\n# <<< zusage hook <<<\nb\n";
-        assert_eq!(remove_block(tight), "a\nb\n");
+            "a\n\n##### zusage hook (managed by zusage) #####\nX\n##### end zusage hook #####\nb\n";
+        assert_eq!(remove_block(tight, HOOK_MARKER, HOOK_MARKER_END), "a\nb\n");
     }
 
     #[test]

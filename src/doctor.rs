@@ -382,22 +382,25 @@ pub fn history_has_timestamps(kind: &str, content: &str) -> bool {
     }
 }
 
-/// Apply a fix by appending lines to an rc file (with a marker comment).
-pub fn apply_fix(rc: &Path, lines: &str) -> Result<()> {
+/// Markers delimiting the doctor-managed block in rc files (same `#####`
+/// style as the hook block, so all zusage-written content is easy to spot).
+pub const DOCTOR_MARKER: &str = "##### zusage doctor (managed by zusage) #####";
+pub const DOCTOR_MARKER_END: &str = "##### end zusage doctor #####";
+
+/// Apply fixes as one managed block in the rc file: the whole set is written
+/// between `#####` marker lines (replacing an existing doctor block, or
+/// appending one). Returns the number of fix lines written.
+pub fn apply_block(rc: &Path, lines: &str) -> Result<()> {
     if let Some(parent) = rc.parent() {
         fs::create_dir_all(parent)?;
     }
     let existing = fs::read_to_string(rc).unwrap_or_default();
-    let mut updated = existing;
-    if !updated.is_empty() && !updated.ends_with('\n') {
-        updated.push('\n');
+    let body = format!("{lines}\n");
+    let block = format!("{DOCTOR_MARKER}\n{body}{DOCTOR_MARKER_END}\n");
+    let updated = crate::hook::replace_block(&existing, DOCTOR_MARKER, DOCTOR_MARKER_END, &block);
+    if updated != existing {
+        fs::write(rc, updated)?;
     }
-    updated.push_str("\n# zusage doctor: applied fix\n");
-    updated.push_str(lines);
-    if !lines.ends_with('\n') {
-        updated.push('\n');
-    }
-    fs::write(rc, updated)?;
     Ok(())
 }
 
@@ -569,42 +572,48 @@ mod tests {
     }
 
     #[test]
-    fn apply_fix_appends_with_marker() {
+    fn apply_block_writes_between_markers() {
         let t = tempfile::TempDir::new().unwrap();
         let rc = t.path().join(".zshrc");
         std::fs::write(&rc, "setopt SHARE_HISTORY\n").unwrap();
-        apply_fix(&rc, "setopt EXTENDED_HISTORY\n").unwrap();
+        apply_block(&rc, "setopt EXTENDED_HISTORY\nexport SAVEHIST=100000").unwrap();
         let content = std::fs::read_to_string(&rc).unwrap();
-        assert!(content.contains("zusage doctor: applied fix"));
+        assert!(content.contains(DOCTOR_MARKER));
+        assert!(content.contains(DOCTOR_MARKER_END));
         assert!(content.contains("setopt EXTENDED_HISTORY"));
+        assert!(content.contains("export SAVEHIST=100000"));
         assert!(content.starts_with("setopt SHARE_HISTORY"));
-        // idempotent-ish: appends again (documented behavior)
-        apply_fix(&rc, "setopt EXTENDED_HISTORY\n").unwrap();
+        // idempotent: re-applying replaces the same block (single copy)
+        apply_block(&rc, "setopt EXTENDED_HISTORY").unwrap();
+        let content2 = std::fs::read_to_string(&rc).unwrap();
+        assert_eq!(content2.matches(DOCTOR_MARKER).count(), 1);
         assert_eq!(
-            std::fs::read_to_string(&rc)
-                .unwrap()
-                .matches("setopt EXTENDED_HISTORY")
-                .count(),
-            2
+            content2.matches("setopt EXTENDED_HISTORY").count(),
+            1,
+            "content2: {content2}"
         );
+        // nested dirs are created
+        let rc2 = t.path().join("deep/nested/.bashrc");
+        apply_block(&rc2, "export Z=3").unwrap();
+        assert!(std::fs::read_to_string(&rc2)
+            .unwrap()
+            .contains(DOCTOR_MARKER));
     }
 
     #[test]
-    fn apply_fix_no_trailing_newline() {
+    fn apply_block_no_trailing_newline_and_empty_rc() {
         let t = tempfile::TempDir::new().unwrap();
         let rc = t.path().join(".zshrc");
         std::fs::write(&rc, "export X=1").unwrap(); // no trailing newline
-        apply_fix(&rc, "export Y=2\n").unwrap();
+        apply_block(&rc, "export Y=2").unwrap();
         let content = std::fs::read_to_string(&rc).unwrap();
         assert!(content.contains("export X=1"));
-        assert!(content.contains("zusage doctor: applied fix"));
         assert!(content.contains("export Y=2"));
-        // nested dirs are created
-        let rc2 = t.path().join("deep/nested/.bashrc");
-        apply_fix(&rc2, "export Z=3\n").unwrap();
-        assert!(std::fs::read_to_string(&rc2)
-            .unwrap()
-            .contains("export Z=3"));
+        // empty rc
+        let rc2 = t.path().join("empty/.zshrc");
+        apply_block(&rc2, "setopt EXTENDED_HISTORY").unwrap();
+        let content2 = std::fs::read_to_string(&rc2).unwrap();
+        assert!(content2.starts_with(DOCTOR_MARKER));
     }
 
     #[test]
